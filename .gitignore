@@ -1,0 +1,30 @@
+# dependencies, builds, IDE
+node_modules/
+dist/
+.angular/
+**/bin/
+**/obj/
+.vs/
+*.user
+TestResults/
+playwright-report/
+test-results/
+coverage/
+# local configs and secrets
+.env
+.env.*
+!.env.example
+appsettings.*.local.json
+appsettings.Production.json
+secrets/
+*.key
+*.pem
+*.pfx
+# runtime/private data
+data/
+uploads/
+photos/
+backups/
+*.dump
+*.sqlite*
+*.log
