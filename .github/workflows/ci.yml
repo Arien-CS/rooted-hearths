@@ -13,6 +13,21 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
 
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-bootstrap-only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -30,6 +45,21 @@ jobs:
       - name: Build backend
         run: dotnet build --no-restore --configuration Release
 
+      - name: Configure test database
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
+        run: |
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+
+          docker exec "$POSTGRES_CONTAINER" psql \
+            -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE rooted_hearths_test_app LOGIN PASSWORD '$password';" \
+            -c "CREATE DATABASE rooted_hearths_test OWNER rooted_hearths_test_app;"
+
+          echo "ROOTED_HEARTHS_TEST_CONNECTION=Host=localhost;Port=$POSTGRES_PORT;Database=rooted_hearths_test;Username=rooted_hearths_test_app;Password=$password" >> "$GITHUB_ENV"
+          
       - name: Run backend tests
         run: dotnet test --no-build --configuration Release
 
