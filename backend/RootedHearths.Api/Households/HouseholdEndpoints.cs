@@ -11,6 +11,7 @@ public static class HouseholdEndpoints
         var households = app.MapGroup("/api/households")
             .RequireAuthorization();
 
+        // Retrieve accessible households.
         households.MapGet("", async (
             HttpContext context,
             HouseholdService service,
@@ -29,6 +30,7 @@ public static class HouseholdEndpoints
             return Results.Ok(results);
         });
 
+        // Retrieve a specific household.
         households.MapGet("/{id:guid}", async (
             Guid id,
             HttpContext context,
@@ -50,6 +52,7 @@ public static class HouseholdEndpoints
                 : Results.Ok(household);
         });
 
+        // Create a household.
         households.MapPost("", async (
             CreateHouseholdRequest request,
             HttpContext context,
@@ -85,6 +88,14 @@ public static class HouseholdEndpoints
                 userId,
                 request.Name,
                 cancellationToken);
+
+            if (household is null)
+            {
+                return Results.Conflict(new
+                {
+                    Message = "You already belong to a household with this name."
+                });
+            }
 
             return Results.Created(
                 $"/api/households/{household.Id}",

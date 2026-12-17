@@ -129,13 +129,21 @@ export class Dashboard {
   }
 
   private handleError(error: HttpErrorResponse): void {
-    if (error.status === 401) {
-      void this.router.navigateByUrl('/login');
-      return;
-    }
-
-    this.error.set(
-      'Unable to complete the request. Please try again.'
-    );
+  if (error.status === 401) {
+    void this.router.navigateByUrl('/login');
+    return;
   }
+
+  if (error.status === 409) {
+    this.error.set(
+      'You already belong to a household with this name.'
+    );
+
+    return;
+  }
+
+  this.error.set(
+    'Unable to complete the request. Please try again.'
+  );
+}
 }

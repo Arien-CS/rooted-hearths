@@ -1,6 +1,7 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
+import { HttpErrorResponse } from '@angular/common/http';
 import { vi } from 'vitest';
 
 import { Dashboard } from './dashboard';
@@ -104,5 +105,27 @@ describe('Dashboard', () => {
 
     expect(fixture.nativeElement.textContent)
       .toContain('Owner');
+  });
+  it('should display an error for duplicate household names', () => {
+    createHousehold.mockReturnValue(
+      throwError(() => new HttpErrorResponse({
+        status: 409
+      }))
+    );
+
+    const input: HTMLInputElement =
+      fixture.nativeElement.querySelector('#household-name');
+
+    input.value = 'Test Household';
+    input.dispatchEvent(new Event('input'));
+
+    fixture.detectChanges();
+
+    submitForm();
+
+    expect(fixture.nativeElement.textContent)
+      .toContain(
+        'You already belong to a household with this name.'
+      );
   });
 });

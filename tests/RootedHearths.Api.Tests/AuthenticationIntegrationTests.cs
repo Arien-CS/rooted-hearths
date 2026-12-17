@@ -463,4 +463,124 @@ public class AuthenticationIntegrationTests
             .Where(household => householdIds.Contains(household.Id))
             .ExecuteDeleteAsync();
     }
+    [Fact]
+    public async Task Households_PreventDuplicateNamesPerUser()
+    {
+        using var baseFactory =
+            new WebApplicationFactory<Program>();
+
+        using var factory = CreateFactory(baseFactory);
+
+        using var firstClient = factory.CreateClient(
+            new WebApplicationFactoryClientOptions
+            {
+                AllowAutoRedirect = false,
+                HandleCookies = true
+            });
+
+        using var secondClient = factory.CreateClient(
+            new WebApplicationFactoryClientOptions
+            {
+                AllowAutoRedirect = false,
+                HandleCookies = true
+            });
+
+        var firstEmail = await CreateTestUserAsync(factory);
+        var secondEmail = await CreateTestUserAsync(factory);
+
+        try
+        {
+            var firstLogin = await LoginAsync(
+                firstClient,
+                firstEmail,
+                TestPassword,
+                await GetCsrfTokenAsync(firstClient));
+
+            var secondLogin = await LoginAsync(
+                secondClient,
+                secondEmail,
+                TestPassword,
+                await GetCsrfTokenAsync(secondClient));
+
+            Assert.Equal(
+                HttpStatusCode.NoContent,
+                firstLogin.StatusCode);
+
+            Assert.Equal(
+                HttpStatusCode.NoContent,
+                secondLogin.StatusCode);
+
+            var firstToken = await GetCsrfTokenAsync(firstClient);
+            var secondToken = await GetCsrfTokenAsync(secondClient);
+
+            async Task<HttpStatusCode> CreateHouseholdAsync(
+                HttpClient client,
+                string token,
+                string name)
+            {
+                using var request = new HttpRequestMessage(
+                    HttpMethod.Post,
+                    "/api/households");
+
+                request.Headers.Add("X-XSRF-TOKEN", token);
+
+                request.Content = JsonContent.Create(new
+                {
+                    Name = name
+                });
+
+                using var response = await client.SendAsync(request);
+
+                return response.StatusCode;
+            }
+
+            Assert.Equal(
+                HttpStatusCode.Created,
+                await CreateHouseholdAsync(
+                    firstClient, firstToken, "Test Household"));
+
+            // Exact duplicate.
+            Assert.Equal(
+                HttpStatusCode.Conflict,
+                await CreateHouseholdAsync(
+                    firstClient, firstToken, "Test Household"));
+
+            // Different capitalization.
+            Assert.Equal(
+                HttpStatusCode.Conflict,
+                await CreateHouseholdAsync(
+                    firstClient, firstToken, "TEST HOUSEHOLD"));
+
+            // Surrounding whitespace.
+            Assert.Equal(
+                HttpStatusCode.Conflict,
+                await CreateHouseholdAsync(
+                    firstClient, firstToken, " Test Household "));
+
+            // An unrelated user may use the same name.
+            Assert.Equal(
+                HttpStatusCode.Created,
+                await CreateHouseholdAsync(
+                    secondClient, secondToken, "Test Household"));
+
+            // Simultaneous creation requests.
+            var results = await Task.WhenAll(
+                CreateHouseholdAsync(
+                    firstClient, firstToken, "Concurrent Household"),
+                CreateHouseholdAsync(
+                    firstClient, firstToken, "Concurrent Household"));
+
+            Assert.Single(results, status => status == HttpStatusCode.Created);
+
+            Assert.Single(results, status => status == HttpStatusCode.Conflict);
+        }
+        finally
+        {
+            await DeleteTestHouseholdsAsync(factory, firstEmail);
+            await DeleteTestHouseholdsAsync(factory, secondEmail);
+
+            await DeleteTestUserAsync(factory, firstEmail);
+            await DeleteTestUserAsync(factory, secondEmail);
+        }
+    }
 }

@@ -13,44 +13,79 @@ public class HouseholdService
         _database = database;
     }
 
-    public async Task<HouseholdSummary> CreateAsync(
-        Guid userId,
-        string name,
-        CancellationToken cancellationToken = default)
+    public async Task<HouseholdSummary?> CreateAsync(
+    Guid userId,
+    string name,
+    CancellationToken cancellationToken = default)
+{
+    name = name.Trim();
+
+    if (userId == Guid.Empty
+        || name.Length == 0
+        || name.Length > 120)
     {
-        name = name.Trim();
-
-        if (userId == Guid.Empty
-            || name.Length == 0
-            || name.Length > 120)
-        {
-            throw new ArgumentException(
-                "Invalid household information.");
-        }
-
-        var household = new Household
-        {
-            Name = name
-        };
-
-        var membership = new HouseholdMembership
-        {
-            HouseholdId = household.Id,
-            UserId = userId,
-            Role = HouseholdRole.Owner,
-            Status = MembershipStatus.Active
-        };
-
-        _database.Households.Add(household);
-        _database.HouseholdMemberships.Add(membership);
-
-        await _database.SaveChangesAsync(cancellationToken);
-
-        return new HouseholdSummary(
-            household.Id,
-            household.Name,
-            membership.Role.ToString());
+        throw new ArgumentException(
+            "Invalid household information.");
     }
+
+    await using var transaction =
+        await _database.Database.BeginTransactionAsync(
+            System.Data.IsolationLevel.ReadCommitted,
+            cancellationToken);
+
+    await _database.Database.ExecuteSqlInterpolatedAsync(
+        $"""
+        SELECT 1 FROM "AspNetUsers"
+        WHERE "Id" = {userId}
+        FOR UPDATE
+        """,
+        cancellationToken);
+
+    var pattern = name
+        .Replace("\\", "\\\\")
+        .Replace("%", "\\%")
+        .Replace("_", "\\_");
+
+    var duplicateExists = await _database.HouseholdMemberships
+        .AnyAsync(membership =>
+            membership.UserId == userId
+            && membership.Status == MembershipStatus.Active
+            && EF.Functions.ILike(
+                membership.Household.Name,
+                pattern,
+                "\\"),
+            cancellationToken);
+
+    if (duplicateExists)
+    {
+        return null;
+    }
+
+    var household = new Household
+    {
+        Name = name
+    };
+
+    var membership = new HouseholdMembership
+    {
+        HouseholdId = household.Id,
+        UserId = userId,
+        Role = HouseholdRole.Owner,
+        Status = MembershipStatus.Active
+    };
+
+    _database.Households.Add(household);
+    _database.HouseholdMemberships.Add(membership);
+
+    await _database.SaveChangesAsync(cancellationToken);
+
+    await transaction.CommitAsync(cancellationToken);
+
+    return new HouseholdSummary(
+        household.Id,
+        household.Name,
+        membership.Role.ToString());
+}
 
     public async Task<IReadOnlyList<HouseholdSummary>> ListAsync(
         Guid userId,
