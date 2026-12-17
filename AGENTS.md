@@ -27,3 +27,17 @@ Obtain approval before changing architecture, significantly changing a database 
 - Version migrations, API contracts and saved layout schemas. Preserve existing data.
 - Run tests and CI checks throughout development. Maintain documentation and disclose significant AI assistance accurately in AI-USAGE.md or development history.
 - Do not claim implementation or results that have not been verified.
+
+## AI Commit Attribution
+
+Every AI-assisted commit must include a Co-authored-by
+trailer identifying the AI tool and model version used.
+
+Example:
+Co-authored-by: ChatGPT (GPT-6.2) <ai@rooted-hearths.invalid>
+
+Update the model attribution whenever a different
+AI model is used. Do not misrepresent AI involvement.
+
+The project owner retains control over committing,
+pushing, merging and releasing changes.
