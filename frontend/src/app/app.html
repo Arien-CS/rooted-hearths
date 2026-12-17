@@ -1,5 +1,12 @@
-<main>
+<header class="brand-header">
   <h1>{{ title() }}</h1>
+</header>
+
+<main class="app-content">
+  <router-outlet />
+</main>
+
+<footer class="connection-footer">
 
   @switch (status()) {
     @case ('checking') {
@@ -18,6 +25,5 @@
     [disabled]="status() === 'checking'">
     Check connection
   </button>
-</main>
 
-<router-outlet />
+</footer>
