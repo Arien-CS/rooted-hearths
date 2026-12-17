@@ -1,0 +1,80 @@
+:host {
+  display: block;
+  width: min(100%, 620px);
+}
+
+.household-card {
+  max-width: none;
+}
+
+.dashboard-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.dashboard-header h2 {
+  margin: 0;
+}
+
+.secondary-button {
+  background: transparent;
+  border: 1px solid var(--rh-border);
+  color: var(--rh-text);
+}
+
+.secondary-button:hover:not(:disabled) {
+  background: var(--rh-background);
+}
+
+.household-option {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+
+  width: 100%;
+  margin-bottom: 10px;
+  padding: 16px;
+
+  background: var(--rh-surface);
+  color: var(--rh-text);
+  border: 1px solid var(--rh-border);
+  text-align: left;
+}
+
+.household-option:hover:not(:disabled) {
+  background: var(--rh-background);
+}
+
+.household-option.selected {
+  background: var(--rh-background);
+  border: 2px solid var(--rh-accent);
+}
+
+.household-option small {
+  color: var(--rh-muted);
+}
+
+.selected-household {
+  background: var(--rh-background);
+  border-radius: 12px;
+  padding: 16px;
+  margin: 20px 0;
+}
+
+.selected-household h3 {
+  margin: 0;
+}
+
+.selected-household p {
+  margin-bottom: 0;
+  color: var(--rh-muted);
+}
+
+form {
+  margin-top: 24px;
+}

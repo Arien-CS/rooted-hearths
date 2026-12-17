@@ -1,0 +1,80 @@
+<section class="rh-card household-card">
+
+  <div class="dashboard-header">
+    <h2>Your households</h2>
+
+    <button
+      class="secondary-button"
+      (click)="logout()"
+      [disabled]="signingOut()">
+
+      {{ signingOut() ? 'Signing out...' : 'Sign out' }}
+
+    </button>
+  </div>
+
+  @if (loading()) {
+    <p role="status">Loading households...</p>
+  } @else {
+
+    @for (household of households(); track household.id) {
+      <button
+        class="household-option"
+        [class.selected]="selectedId() === household.id"
+        [attr.aria-pressed]="selectedId() === household.id"
+        (click)="selectHousehold(household.id)">
+
+        <span>{{ household.name }}</span>
+        <small>{{ household.role }}</small>
+
+      </button>
+    } @empty {
+      <p>You don't belong to any households yet.</p>
+    }
+
+    @if (selectedHousehold(); as household) {
+      <div class="selected-household">
+        <h3>{{ household.name }}</h3>
+        <p>Current household · {{ household.role }}</p>
+      </div>
+    }
+  }
+
+<form (submit)="$event.preventDefault(); createHousehold()">
+    <h3>Create a household</h3>
+
+    <label for="household-name">
+      Household name
+    </label>
+
+    <input
+      id="household-name"
+      type="text"
+      [formControl]="name"
+      maxlength="120"
+      required
+    />
+
+    @if (name.touched && name.invalid) {
+      <p class="field-error">
+        Enter a household name.
+      </p>
+    }
+
+    @if (error()) {
+      <p class="field-error" role="alert">
+        {{ error() }}
+      </p>
+    }
+
+    <button
+      type="submit"
+      [disabled]="creating() || loading()">
+
+      {{ creating() ? 'Creating...' : 'Create household' }}
+
+    </button>
+
+  </form>
+
+</section>

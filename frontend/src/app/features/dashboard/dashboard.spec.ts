@@ -1,0 +1,108 @@
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { Router } from '@angular/router';
+import { of } from 'rxjs';
+import { vi } from 'vitest';
+
+import { Dashboard } from './dashboard';
+import { AuthService } from '../../core/services/auth.service';
+import { HouseholdService } from '../../core/services/household.service';
+
+describe('Dashboard', () => {
+  let fixture: ComponentFixture<Dashboard>;
+
+  const getHouseholds = vi.fn();
+  const createHousehold = vi.fn();
+  const logout = vi.fn();
+  const navigateByUrl = vi.fn();
+
+  const household = {
+    id: 'test-household-id',
+    name: 'Test Household',
+    role: 'Owner'
+  };
+
+  beforeEach(async () => {
+    getHouseholds.mockReset();
+    createHousehold.mockReset();
+    logout.mockReset();
+    navigateByUrl.mockReset();
+
+    getHouseholds.mockReturnValue(of([]));
+    createHousehold.mockReturnValue(of(household));
+    logout.mockReturnValue(of(undefined));
+    navigateByUrl.mockResolvedValue(true);
+
+    await TestBed.configureTestingModule({
+      imports: [Dashboard],
+      providers: [
+        {
+          provide: HouseholdService,
+          useValue: {
+            getHouseholds,
+            createHousehold
+          }
+        },
+        {
+          provide: AuthService,
+          useValue: { logout }
+        },
+        {
+          provide: Router,
+          useValue: { navigateByUrl }
+        }
+      ]
+    }).compileComponents();
+
+    fixture = TestBed.createComponent(Dashboard);
+    fixture.detectChanges();
+  });
+
+  function submitForm(): Event {
+    const event = new Event('submit', {
+      bubbles: true,
+      cancelable: true
+    });
+
+    fixture.nativeElement
+      .querySelector('form')
+      .dispatchEvent(event);
+
+    fixture.detectChanges();
+
+    return event;
+  }
+
+  it('should display an empty household list', () => {
+    expect(fixture.nativeElement.textContent)
+      .toContain("You don't belong to any households yet.");
+  });
+
+  it('should reject an empty household name', () => {
+    submitForm();
+
+    expect(createHousehold).not.toHaveBeenCalled();
+  });
+
+  it('should create a household without refreshing the page', () => {
+    const input: HTMLInputElement =
+      fixture.nativeElement.querySelector('#household-name');
+
+    input.value = 'Test Household';
+    input.dispatchEvent(new Event('input'));
+
+    fixture.detectChanges();
+
+    const event = submitForm();
+
+    expect(event.defaultPrevented).toBe(true);
+
+    expect(createHousehold)
+      .toHaveBeenCalledWith('Test Household');
+
+    expect(fixture.nativeElement.textContent)
+      .toContain('Test Household');
+
+    expect(fixture.nativeElement.textContent)
+      .toContain('Owner');
+  });
+});
