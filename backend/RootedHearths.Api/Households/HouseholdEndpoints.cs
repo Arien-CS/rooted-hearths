@@ -1,0 +1,107 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Antiforgery;
+
+namespace RootedHearths.Api.Households;
+
+public static class HouseholdEndpoints
+{
+    public static void MapRootedHearthsHouseholds(
+        this WebApplication app)
+    {
+        var households = app.MapGroup("/api/households")
+            .RequireAuthorization();
+
+        households.MapGet("", async (
+            HttpContext context,
+            HouseholdService service,
+            CancellationToken cancellationToken) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+
+            if (!TryGetUserId(context, out var userId))
+            {
+                return Results.Unauthorized();
+            }
+
+            var results = await service.ListAsync(
+                userId, cancellationToken);
+
+            return Results.Ok(results);
+        });
+
+        households.MapGet("/{id:guid}", async (
+            Guid id,
+            HttpContext context,
+            HouseholdService service,
+            CancellationToken cancellationToken) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+
+            if (!TryGetUserId(context, out var userId))
+            {
+                return Results.Unauthorized();
+            }
+
+            var household = await service.GetAsync(
+                userId, id, cancellationToken);
+
+            return household is null
+                ? Results.NotFound()
+                : Results.Ok(household);
+        });
+
+        households.MapPost("", async (
+            CreateHouseholdRequest request,
+            HttpContext context,
+            IAntiforgery antiforgery,
+            HouseholdService service,
+            CancellationToken cancellationToken) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+
+            if (!TryGetUserId(context, out var userId))
+            {
+                return Results.Unauthorized();
+            }
+
+            try
+            {
+                await antiforgery.ValidateRequestAsync(context);
+            }
+            catch (AntiforgeryValidationException)
+            {
+                return Results.BadRequest(
+                    "Invalid security token.");
+            }
+
+            if (string.IsNullOrWhiteSpace(request.Name)
+                || request.Name.Trim().Length > 120)
+            {
+                return Results.BadRequest(
+                    "Household name must contain 1 to 120 characters.");
+            }
+
+            var household = await service.CreateAsync(
+                userId,
+                request.Name,
+                cancellationToken);
+
+            return Results.Created(
+                $"/api/households/{household.Id}",
+                household);
+        });
+    }
+
+    private static bool TryGetUserId(
+        HttpContext context,
+        out Guid userId)
+    {
+        return Guid.TryParse(
+            context.User.FindFirstValue(
+                ClaimTypes.NameIdentifier),
+            out userId)
+            && userId != Guid.Empty;
+    }
+
+    public record CreateHouseholdRequest(string? Name);
+}

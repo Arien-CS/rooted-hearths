@@ -77,4 +77,20 @@ public class AuthenticationTests
             HttpStatusCode.Unauthorized,
             response.StatusCode);
     }
+    [Fact]
+    public async Task HouseholdEndpoints_RejectUnauthenticatedUsers()
+    {
+        var list = await _client.GetAsync("/api/households");
+
+        var detail = await _client.GetAsync(
+            $"/api/households/{Guid.NewGuid()}");
+
+        var create = await _client.PostAsJsonAsync(
+            "/api/households",
+            new { Name = "Test Household" });
+
+        Assert.Equal(HttpStatusCode.Unauthorized, list.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, detail.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, create.StatusCode);
+    }
 }

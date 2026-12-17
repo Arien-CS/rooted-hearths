@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
 using RootedHearths.Api.Data;
 using RootedHearths.Api.Identity;
+using RootedHearths.Api.Households;
 
 var isSetupCommand = args is ["setup-user"];
 
@@ -28,6 +29,7 @@ builder.Services.AddDbContext<RootedHearthsDbContext>(
 builder.Services.AddRootedHearthsIdentity(
     builder.Environment.IsDevelopment());
 
+builder.Services.AddScoped<HouseholdService>();
 var app = builder.Build();
 if (isSetupCommand)
 {
@@ -72,6 +74,7 @@ app.MapGet("/api/auth/session", (HttpContext context) =>
 });
 
 app.MapRootedHearthsAuth();
+app.MapRootedHearthsHouseholds();
 app.Run();
 
 public partial class Program { }

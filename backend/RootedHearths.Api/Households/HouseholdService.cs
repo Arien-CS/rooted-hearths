@@ -1,0 +1,113 @@
+using Microsoft.EntityFrameworkCore;
+using RootedHearths.Api.Data;
+
+namespace RootedHearths.Api.Households;
+
+public class HouseholdService
+{
+    private readonly RootedHearthsDbContext _database;
+
+    public HouseholdService(
+        RootedHearthsDbContext database)
+    {
+        _database = database;
+    }
+
+    public async Task<HouseholdSummary> CreateAsync(
+        Guid userId,
+        string name,
+        CancellationToken cancellationToken = default)
+    {
+        name = name.Trim();
+
+        if (userId == Guid.Empty
+            || name.Length == 0
+            || name.Length > 120)
+        {
+            throw new ArgumentException(
+                "Invalid household information.");
+        }
+
+        var household = new Household
+        {
+            Name = name
+        };
+
+        var membership = new HouseholdMembership
+        {
+            HouseholdId = household.Id,
+            UserId = userId,
+            Role = HouseholdRole.Owner,
+            Status = MembershipStatus.Active
+        };
+
+        _database.Households.Add(household);
+        _database.HouseholdMemberships.Add(membership);
+
+        await _database.SaveChangesAsync(cancellationToken);
+
+        return new HouseholdSummary(
+            household.Id,
+            household.Name,
+            membership.Role.ToString());
+    }
+
+    public async Task<IReadOnlyList<HouseholdSummary>> ListAsync(
+        Guid userId,
+        CancellationToken cancellationToken = default)
+    {
+        var memberships = await _database.HouseholdMemberships
+            .AsNoTracking()
+            .Where(membership =>
+                membership.UserId == userId
+                && membership.Status == MembershipStatus.Active)
+            .OrderBy(membership => membership.Household.Name)
+            .ThenBy(membership => membership.HouseholdId)
+            .Select(membership => new
+            {
+                Id = membership.HouseholdId,
+                Name = membership.Household.Name,
+                membership.Role
+            })
+            .ToListAsync(cancellationToken);
+
+        return memberships
+            .Select(membership => new HouseholdSummary(
+                membership.Id,
+                membership.Name,
+                membership.Role.ToString()))
+            .ToList();
+    }
+
+    public async Task<HouseholdSummary?> GetAsync(
+        Guid userId,
+        Guid householdId,
+        CancellationToken cancellationToken = default)
+    {
+        var membership = await _database.HouseholdMemberships
+            .AsNoTracking()
+            .Where(membership =>
+                membership.UserId == userId
+                && membership.HouseholdId == householdId
+                && membership.Status == MembershipStatus.Active)
+            .Select(membership => new
+            {
+                Id = membership.HouseholdId,
+                Name = membership.Household.Name,
+                membership.Role
+            })
+            .SingleOrDefaultAsync(cancellationToken);
+
+        return membership is null
+            ? null
+            : new HouseholdSummary(
+                membership.Id,
+                membership.Name,
+                membership.Role.ToString());
+    }
+}
+
+public record HouseholdSummary(
+    Guid Id,
+    string Name,
+    string Role);

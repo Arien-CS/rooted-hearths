@@ -9,6 +9,7 @@ using Npgsql;
 using RootedHearths.Api.Data;
 using RootedHearths.Api.Identity;
 using Xunit;
+using RootedHearths.Api.Households;
 
 namespace RootedHearths.Api.Tests;
 
@@ -265,5 +266,201 @@ public class AuthenticationIntegrationTests
         {
             await DeleteTestUserAsync(factory, email);
         }
+    }
+    [Fact]
+    public async Task Households_EnforceActiveMembershipAccess()
+    {
+        using var baseFactory =
+            new WebApplicationFactory<Program>();
+
+        using var factory = CreateFactory(baseFactory);
+
+        using var ownerClient = factory.CreateClient(
+            new WebApplicationFactoryClientOptions
+            {
+                AllowAutoRedirect = false,
+                HandleCookies = true
+            });
+
+        using var otherClient = factory.CreateClient(
+            new WebApplicationFactoryClientOptions
+            {
+                AllowAutoRedirect = false,
+                HandleCookies = true
+            });
+
+        var ownerEmail = await CreateTestUserAsync(factory);
+        var otherEmail = await CreateTestUserAsync(factory);
+
+        try
+        {
+            var ownerToken = await GetCsrfTokenAsync(ownerClient);
+
+            var ownerLogin = await LoginAsync(
+                ownerClient,
+                ownerEmail,
+                TestPassword,
+                ownerToken);
+
+            Assert.Equal(
+                HttpStatusCode.NoContent,
+                ownerLogin.StatusCode);
+
+            var otherToken = await GetCsrfTokenAsync(otherClient);
+
+            var otherLogin = await LoginAsync(
+                otherClient,
+                otherEmail,
+                TestPassword,
+                otherToken);
+
+            Assert.Equal(
+                HttpStatusCode.NoContent,
+                otherLogin.StatusCode);
+
+            // Creating a household without CSRF protection fails.
+            var unsafeRequest = await ownerClient.PostAsJsonAsync(
+                "/api/households",
+                new { Name = "Unauthorized Creation" });
+
+            Assert.Equal(
+                HttpStatusCode.BadRequest,
+                unsafeRequest.StatusCode);
+
+            // Create the household with a valid security token.
+            ownerToken = await GetCsrfTokenAsync(ownerClient);
+
+            using var createRequest = new HttpRequestMessage(
+                HttpMethod.Post, "/api/households");
+
+            createRequest.Headers.Add(
+                "X-XSRF-TOKEN", ownerToken);
+
+            createRequest.Content = JsonContent.Create(new
+            {
+                Name = "Test Household"
+            });
+
+            var created = await ownerClient.SendAsync(createRequest);
+
+            Assert.Equal(
+                HttpStatusCode.Created,
+                created.StatusCode);
+
+            var household = await created.Content
+                .ReadFromJsonAsync<HouseholdSummary>();
+
+            Assert.NotNull(household);
+            Assert.Equal("Owner", household!.Role);
+
+            // The owner can list their household.
+            var ownerHouseholds = await ownerClient
+                .GetFromJsonAsync<HouseholdSummary[]>(
+                    "/api/households");
+
+            Assert.NotNull(ownerHouseholds);
+
+            Assert.Contains(ownerHouseholds!,
+                item => item.Id == household.Id);
+
+            // An unrelated user cannot list or access it.
+            var otherHouseholds = await otherClient
+                .GetFromJsonAsync<HouseholdSummary[]>(
+                    "/api/households");
+
+            Assert.NotNull(otherHouseholds);
+            Assert.Empty(otherHouseholds!);
+
+            var unauthorizedAccess = await otherClient.GetAsync(
+                $"/api/households/{household.Id}");
+
+            Assert.Equal(
+                HttpStatusCode.NotFound,
+                unauthorizedAccess.StatusCode);
+
+            // Create a membership as a test fixture.
+            await using var scope =
+                factory.Services.CreateAsyncScope();
+
+            var database = scope.ServiceProvider
+                .GetRequiredService<RootedHearthsDbContext>();
+
+            var otherUser = await database.Users
+                .SingleAsync(user => user.Email == otherEmail);
+
+            var membership = new HouseholdMembership
+            {
+                HouseholdId = household.Id,
+                UserId = otherUser.Id,
+                Role = HouseholdRole.Member,
+                Status = MembershipStatus.Active
+            };
+
+            database.HouseholdMemberships.Add(membership);
+
+            await database.SaveChangesAsync();
+
+            var memberAccess = await otherClient.GetAsync(
+                $"/api/households/{household.Id}");
+
+            Assert.Equal(
+                HttpStatusCode.OK,
+                memberAccess.StatusCode);
+
+            // Revoking membership must remove access.
+            membership.Status = MembershipStatus.Revoked;
+
+            await database.SaveChangesAsync();
+
+            var revokedAccess = await otherClient.GetAsync(
+                $"/api/households/{household.Id}");
+
+            Assert.Equal(
+                HttpStatusCode.NotFound,
+                revokedAccess.StatusCode);
+
+            var revokedHouseholds = await otherClient
+                .GetFromJsonAsync<HouseholdSummary[]>(
+                    "/api/households");
+
+            Assert.NotNull(revokedHouseholds);
+            Assert.Empty(revokedHouseholds!);
+        }
+        finally
+        {
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, otherEmail);
+        }
+    }
+
+    private static async Task DeleteTestHouseholdsAsync(
+        WebApplicationFactory<Program> factory,
+        string ownerEmail)
+    {
+        await using var scope =
+            factory.Services.CreateAsyncScope();
+
+        var database = scope.ServiceProvider
+            .GetRequiredService<RootedHearthsDbContext>();
+
+        var owner = await database.Users
+            .SingleAsync(user => user.Email == ownerEmail);
+
+        var householdIds = await database.HouseholdMemberships
+            .Where(membership =>
+                membership.UserId == owner.Id
+                && membership.Role == HouseholdRole.Owner)
+            .Select(membership => membership.HouseholdId)
+            .ToListAsync();
+
+        await database.HouseholdMemberships
+            .Where(membership =>
+                householdIds.Contains(membership.HouseholdId))
+            .ExecuteDeleteAsync();
+
+        await database.Households
+            .Where(household => householdIds.Contains(household.Id))
+            .ExecuteDeleteAsync();
     }
 }
