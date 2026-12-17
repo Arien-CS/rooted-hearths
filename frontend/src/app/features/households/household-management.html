@@ -1,0 +1,223 @@
+<section class="rh-card household-card">
+
+  <div class="dashboard-header">
+    <h2>Your households</h2>
+
+    <button
+      type="button"
+      class="secondary-button"
+      (click)="logout()"
+      [disabled]="busy()">
+
+      {{ signingOut() ? 'Signing out...' : 'Sign out' }}
+
+    </button>
+  </div>
+
+  <button
+    type="button"
+    class="secondary-button dashboard-back"
+    (click)="backToDashboard()"
+    [disabled]="busy()">
+    Back to dashboard
+  </button>
+
+  @if (loading()) {
+    <p role="status">Loading households...</p>
+  } @else {
+
+    @for (household of households(); track household.id) {
+      <button
+        type="button"
+        class="household-option"
+        [class.selected]="selectedId() === household.id"
+        [attr.aria-pressed]="selectedId() === household.id"
+        (click)="selectHousehold(household.id)"
+        [disabled]="busy()">
+
+        <span>{{ household.name }}</span>
+        <small>{{ household.role }}</small>
+
+      </button>
+    } @empty {
+      <p>You don't belong to any households yet.</p>
+    }
+
+    @if (selectedHousehold(); as household) {
+      <div class="selected-household">
+
+        <h3>{{ household.name }}</h3>
+
+        <p>Current household · {{ household.role }}</p>
+
+        @if (canRename()) {
+          <form
+            class="rename-form"
+            (submit)="$event.preventDefault(); renameHousehold()">
+
+            <label for="rename-household">
+              Household name
+            </label>
+
+            <input
+              id="rename-household"
+              type="text"
+              [formControl]="renameName"
+              maxlength="120"
+              [readonly]="renaming()"
+              required
+            />
+
+            <button
+              type="submit"
+              class="secondary-button"
+              [disabled]="
+                busy()
+                || renameName.invalid
+                || renameName.value.trim() === household.name
+              ">
+
+              {{ renaming() ? 'Saving...' : 'Rename household' }}
+
+            </button>
+
+          </form>
+        }
+
+        @if (canDelete()) {
+          <div class="delete-section">
+            @if (!confirmingDelete()) {
+              <button
+                type="button"
+                class="danger-outline delete-start"
+                [disabled]="busy()"
+                (click)="beginDelete()">
+                Delete household
+              </button>
+            } @else {
+              <form
+                class="delete-form"
+                (submit)="$event.preventDefault(); deleteHousehold()">
+                <h4>Delete {{ household.name }}?</h4>
+                <p>
+                  This hides the household for every member.
+                  An owner can restore it for 30 days.
+                </p>
+                <label for="delete-confirmation">
+                  Type {{ household.name }} exactly to confirm
+                </label>
+                <input
+                  id="delete-confirmation"
+                  [formControl]="confirmationName"
+                  [readonly]="deleting()"
+                  autocomplete="off"
+                  maxlength="120"
+                  required
+                />
+                <div class="delete-actions">
+                  <button
+                    type="button"
+                    class="secondary-button"
+                    [disabled]="deleting()"
+                    (click)="cancelDelete()">
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    class="danger-button"
+                    [disabled]="busy() || confirmationName.value !== household.name">
+                    {{ deleting() ? 'Deleting...' : 'Confirm deletion' }}
+                  </button>
+                </div>
+              </form>
+            }
+          </div>
+        }
+
+      </div>
+    }
+  }
+
+  @if (error()) {
+    <p class="field-error" role="alert">
+      {{ error() }}
+    </p>
+  }
+
+  <form class="create-form" (submit)="$event.preventDefault(); createHousehold()">
+
+    <h3>Create a household</h3>
+
+    <label for="household-name">
+      Household name
+    </label>
+
+    <input
+      id="household-name"
+      type="text"
+      [formControl]="name"
+      maxlength="120"
+      required
+    />
+
+    @if (name.touched && name.invalid) {
+      <p class="field-error">
+        Enter a household name.
+      </p>
+    }
+
+    <button
+      type="submit"
+      [disabled]="busy()">
+
+      {{ creating() ? 'Creating...' : 'Create household' }}
+
+    </button>
+
+  </form>
+
+  <section class="recently-deleted">
+    <button
+      type="button"
+      class="secondary-button deleted-toggle"
+      [attr.aria-expanded]="recentlyDeletedOpen()"
+      [disabled]="busy()"
+      (click)="toggleRecentlyDeleted()">
+      Recently deleted
+    </button>
+
+    @if (recentlyDeletedOpen()) {
+      @if (loadingDeleted()) {
+        <p role="status">Loading deleted households...</p>
+      } @else if (deletedLoadError()) {
+        <p class="field-error" role="alert">{{ deletedLoadError() }}</p>
+        <button
+          type="button"
+          class="secondary-button deleted-retry"
+          [disabled]="busy()"
+          (click)="loadDeletedHouseholds()">
+          Retry
+        </button>
+      } @else {
+        @for (household of deletedHouseholds(); track household.id) {
+          <div class="deleted-household">
+            <div>
+              <strong>{{ household.name }}</strong>
+              <p>Restore before {{ household.restoreUntilUtc | date:'medium' }}</p>
+            </div>
+            <button
+              type="button"
+              class="secondary-button restore-button"
+              [disabled]="busy()"
+              (click)="restoreHousehold(household.id)">
+              {{ restoringId() === household.id ? 'Restoring...' : 'Restore' }}
+            </button>
+          </div>
+        } @empty {
+          <p>No recoverable households.</p>
+        }
+      }
+    }
+  </section>
+
+</section>

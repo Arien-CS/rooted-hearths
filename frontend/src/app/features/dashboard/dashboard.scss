@@ -3,21 +3,29 @@
   width: min(100%, 620px);
 }
 
-.household-card {
+.dashboard-card {
   max-width: none;
 }
 
-.dashboard-header {
+.dashboard-header,
+.dashboard-actions {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
-  margin-bottom: 20px;
+}
+
+.dashboard-header {
+  justify-content: space-between;
+  margin-bottom: 24px;
 }
 
 .dashboard-header h2 {
   margin: 0;
+}
+
+.dashboard-actions {
+  justify-content: flex-start;
 }
 
 .secondary-button {
@@ -30,20 +38,46 @@
   background: var(--rh-background);
 }
 
+.selected-household {
+  margin: 12px 0 24px;
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--rh-background);
+  border: 1px solid var(--rh-border);
+}
+
+.selected-household h4 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.selected-household p {
+  margin: 6px 0 0;
+  color: var(--rh-muted);
+}
+
 .household-option {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-
   width: 100%;
   margin-bottom: 10px;
   padding: 16px;
-
   background: var(--rh-surface);
   color: var(--rh-text);
   border: 1px solid var(--rh-border);
   text-align: left;
+}
+
+.household-option span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.household-option small {
+  flex-shrink: 0;
+  color: var(--rh-muted);
 }
 
 .household-option:hover:not(:disabled) {
@@ -55,26 +89,12 @@
   border: 2px solid var(--rh-accent);
 }
 
-.household-option small {
-  color: var(--rh-muted);
-}
+@media (max-width: 480px) {
+  .dashboard-actions {
+    width: 100%;
+  }
 
-.selected-household {
-  background: var(--rh-background);
-  border-radius: 12px;
-  padding: 16px;
-  margin: 20px 0;
-}
-
-.selected-household h3 {
-  margin: 0;
-}
-
-.selected-household p {
-  margin-bottom: 0;
-  color: var(--rh-muted);
-}
-
-form {
-  margin-top: 24px;
+  .dashboard-actions button {
+    flex: 1 1 auto;
+  }
 }

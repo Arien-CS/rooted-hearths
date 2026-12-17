@@ -1,0 +1,160 @@
+:host {
+  display: block;
+  width: min(100%, 620px);
+}
+
+.household-card {
+  max-width: none;
+}
+
+.dashboard-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.dashboard-header h2 {
+  margin: 0;
+}
+
+.dashboard-back {
+  margin-bottom: 16px;
+}
+
+.secondary-button {
+  background: transparent;
+  border: 1px solid var(--rh-border);
+  color: var(--rh-text);
+}
+
+.secondary-button:hover:not(:disabled) {
+  background: var(--rh-background);
+}
+
+.household-option {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+
+  width: 100%;
+  margin-bottom: 10px;
+  padding: 16px;
+
+  background: var(--rh-surface);
+  color: var(--rh-text);
+  border: 1px solid var(--rh-border);
+  text-align: left;
+}
+
+.household-option:hover:not(:disabled) {
+  background: var(--rh-background);
+}
+
+.household-option.selected {
+  background: var(--rh-background);
+  border: 2px solid var(--rh-accent);
+}
+
+.household-option small {
+  color: var(--rh-muted);
+}
+
+.selected-household {
+  background: var(--rh-background);
+  border-radius: 12px;
+  padding: 16px;
+  margin: 20px 0;
+}
+
+.selected-household h3 {
+  margin: 0;
+}
+
+.selected-household p {
+  margin-bottom: 0;
+  color: var(--rh-muted);
+}
+
+form {
+  margin-top: 24px;
+}
+.rename-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.rename-form button {
+  align-self: flex-start;
+}
+
+.rename-form input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.delete-section,
+.recently-deleted {
+  border-top: 1px solid var(--rh-border);
+  margin-top: 24px;
+  padding-top: 18px;
+}
+
+.delete-form {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+}
+
+.delete-form h4,
+.delete-form p {
+  margin: 0;
+}
+
+.delete-actions,
+.deleted-household {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.delete-form input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.danger-outline {
+  background: var(--rh-surface);
+  color: #a32c2c;
+  border: 1px solid #a32c2c;
+}
+
+.danger-button {
+  background: #a32c2c;
+  color: #fff;
+  border: 1px solid #a32c2c;
+}
+
+.danger-button:hover:not(:disabled) {
+  background: #812020;
+}
+
+.deleted-household {
+  border: 1px solid var(--rh-border);
+  border-radius: 12px;
+  padding: 14px;
+  margin-top: 12px;
+}
+
+.deleted-household p {
+  color: var(--rh-muted);
+  margin: 4px 0 0;
+  font-size: 0.9rem;
+}

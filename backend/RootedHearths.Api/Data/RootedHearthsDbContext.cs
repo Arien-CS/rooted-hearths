@@ -34,8 +34,16 @@ public class RootedHearthsDbContext
 
         builder.Entity<Household>(entity =>
         {
-            entity.ToTable("households");
-
+            entity.ToTable("households", table =>
+            {
+                table.HasCheckConstraint(
+                    "ck_household_deletion",
+                    """
+                    (deleted_at_utc IS NULL AND deleted_by_user_id IS NULL)
+                    OR
+                    (deleted_at_utc IS NOT NULL AND deleted_by_user_id IS NOT NULL)
+                    """);
+            });
             entity.HasKey(household => household.Id);
 
             entity.Property(household => household.Id)
@@ -48,6 +56,12 @@ public class RootedHearthsDbContext
 
             entity.Property(household => household.CreatedAtUtc)
                 .HasColumnName("created_at_utc");
+            
+            entity.Property(household => household.DeletedAtUtc)
+                .HasColumnName("deleted_at_utc");
+
+            entity.Property(household => household.DeletedByUserId)
+                .HasColumnName("deleted_by_user_id");
         });
 
         builder.Entity<HouseholdMembership>(entity =>

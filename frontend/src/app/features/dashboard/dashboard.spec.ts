@@ -1,108 +1,213 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { HttpErrorResponse } from '@angular/common/http';
 import { Router } from '@angular/router';
-import { of } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 import { vi } from 'vitest';
 
 import { Dashboard } from './dashboard';
 import { AuthService } from '../../core/services/auth.service';
-import { HouseholdService } from '../../core/services/household.service';
+import { HouseholdService, HouseholdSummary } from '../../core/services/household.service';
+import { HouseholdSelectionService } from '../../core/services/household-selection.service';
 
 describe('Dashboard', () => {
   let fixture: ComponentFixture<Dashboard>;
 
-  const getHouseholds = vi.fn();
-  const createHousehold = vi.fn();
-  const logout = vi.fn();
-  const navigateByUrl = vi.fn();
-
-  const household = {
-    id: 'test-household-id',
-    name: 'Test Household',
+  const userId = 'dashboard-user-id';
+  const firstHousehold: HouseholdSummary = {
+    id: 'first-household-id',
+    name: 'First Household',
     role: 'Owner'
   };
+  const secondHousehold: HouseholdSummary = {
+    id: 'second-household-id',
+    name: 'Second Household',
+    role: 'Member'
+  };
+
+  const getSession = vi.fn();
+  const getHouseholds = vi.fn();
+  const logout = vi.fn();
+  const getSelection = vi.fn();
+  const saveSelection = vi.fn();
+  const clearSelection = vi.fn();
+  const navigateByUrl = vi.fn();
 
   beforeEach(async () => {
+    getSession.mockReset();
     getHouseholds.mockReset();
-    createHousehold.mockReset();
     logout.mockReset();
+    getSelection.mockReset();
+    saveSelection.mockReset();
+    clearSelection.mockReset();
     navigateByUrl.mockReset();
 
-    getHouseholds.mockReturnValue(of([]));
-    createHousehold.mockReturnValue(of(household));
+    getSession.mockReturnValue(of({ userId }));
+    getHouseholds.mockReturnValue(of([firstHousehold, secondHousehold]));
     logout.mockReturnValue(of(undefined));
+    getSelection.mockReturnValue(null);
     navigateByUrl.mockResolvedValue(true);
 
     await TestBed.configureTestingModule({
       imports: [Dashboard],
       providers: [
+        { provide: AuthService, useValue: { getSession, logout } },
+        { provide: HouseholdService, useValue: { getHouseholds } },
         {
-          provide: HouseholdService,
-          useValue: {
-            getHouseholds,
-            createHousehold
-          }
+          provide: HouseholdSelectionService,
+          useValue: { getSelection, saveSelection, clearSelection }
         },
-        {
-          provide: AuthService,
-          useValue: { logout }
-        },
-        {
-          provide: Router,
-          useValue: { navigateByUrl }
-        }
+        { provide: Router, useValue: { navigateByUrl } }
       ]
     }).compileComponents();
+  });
 
+  function render(): void {
     fixture = TestBed.createComponent(Dashboard);
     fixture.detectChanges();
-  });
-
-  function submitForm(): Event {
-    const event = new Event('submit', {
-      bubbles: true,
-      cancelable: true
-    });
-
-    fixture.nativeElement
-      .querySelector('form')
-      .dispatchEvent(event);
-
-    fixture.detectChanges();
-
-    return event;
   }
 
-  it('should display an empty household list', () => {
-    expect(fixture.nativeElement.textContent)
-      .toContain("You don't belong to any households yet.");
+  function click(selector: string): void {
+    fixture.nativeElement.querySelector(selector).click();
+    fixture.detectChanges();
+  }
+
+  it('should navigate to the household management page', () => {
+    render();
+    click('.manage-households');
+
+    expect(navigateByUrl).toHaveBeenCalledWith('/households');
   });
 
-  it('should reject an empty household name', () => {
-    submitForm();
+  it('should show the remembered accessible household and its role', () => {
+    getSelection.mockReturnValue(secondHousehold.id);
+    render();
 
-    expect(createHousehold).not.toHaveBeenCalled();
+    expect(getSelection).toHaveBeenCalledWith(userId);
+    expect(fixture.nativeElement.querySelector('.selected-household').textContent)
+      .toContain(secondHousehold.name);
+    expect(fixture.nativeElement.querySelector('.selected-household').textContent)
+      .toContain(secondHousehold.role);
+    expect(fixture.nativeElement.querySelector('.household-option.selected').textContent)
+      .toContain(secondHousehold.name);
   });
 
-  it('should create a household without refreshing the page', () => {
-    const input: HTMLInputElement =
-      fixture.nativeElement.querySelector('#household-name');
+  it('should select and save the first household when no selection was remembered', () => {
+    render();
 
-    input.value = 'Test Household';
-    input.dispatchEvent(new Event('input'));
+    expect(saveSelection).toHaveBeenCalledWith(userId, firstHousehold.id);
+    expect(fixture.nativeElement.querySelector('.selected-household').textContent)
+      .toContain(firstHousehold.name);
+  });
 
+  it('should replace an inaccessible saved household with an accessible one', () => {
+    getSelection.mockReturnValue('revoked-household-id');
+    render();
+
+    expect(saveSelection).toHaveBeenCalledWith(userId, firstHousehold.id);
+    expect(fixture.nativeElement.querySelector('.selected-household').textContent)
+      .toContain(firstHousehold.name);
+  });
+
+  it('should persist a household chosen by the authenticated user', () => {
+    render();
+    saveSelection.mockClear();
+
+    const options: NodeListOf<HTMLButtonElement> =
+      fixture.nativeElement.querySelectorAll('.household-option');
+    options[1].click();
     fixture.detectChanges();
 
-    const event = submitForm();
+    expect(saveSelection).toHaveBeenCalledWith(userId, secondHousehold.id);
+    expect(fixture.nativeElement.querySelector('.selected-household').textContent)
+      .toContain(secondHousehold.name);
+    expect(options[1].getAttribute('aria-pressed')).toBe('true');
+  });
 
-    expect(event.defaultPrevented).toBe(true);
+  it('should clear a remembered selection when the user has no accessible households', () => {
+    getSelection.mockReturnValue(firstHousehold.id);
+    getHouseholds.mockReturnValue(of([]));
+    render();
 
-    expect(createHousehold)
-      .toHaveBeenCalledWith('Test Household');
-
+    expect(clearSelection).toHaveBeenCalledWith(userId);
+    expect(fixture.nativeElement.querySelector('.selected-household')).toBeNull();
     expect(fixture.nativeElement.textContent)
-      .toContain('Test Household');
+      .toContain("You don't belong to any households yet.");
+    expect(fixture.nativeElement.querySelector('.manage-households')).toBeTruthy();
+  });
 
+  it('should wait for an authenticated session before loading households', () => {
+    const session = new Subject<{ userId: string }>();
+    getSession.mockReturnValue(session);
+    render();
+
+    expect(getHouseholds).not.toHaveBeenCalled();
+    expect(getSelection).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.textContent).toContain('Loading households...');
+
+    session.next({ userId });
+    session.complete();
+    fixture.detectChanges();
+
+    expect(getHouseholds).toHaveBeenCalled();
+    expect(getSelection).toHaveBeenCalledWith(userId);
+  });
+
+  it('should redirect to login without loading households on an unauthorized session', () => {
+    getSession.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 401 })));
+    render();
+
+    expect(getHouseholds).not.toHaveBeenCalled();
+    expect(getSelection).not.toHaveBeenCalled();
+    expect(navigateByUrl).toHaveBeenCalledWith('/login');
+    expect(fixture.nativeElement.querySelector('.selected-household')).toBeNull();
+  });
+
+  it('should redirect to login if household access is unauthorized', () => {
+    getHouseholds.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 401 })));
+    render();
+
+    expect(getSelection).not.toHaveBeenCalled();
+    expect(navigateByUrl).toHaveBeenCalledWith('/login');
+    expect(fixture.nativeElement.querySelector('.selected-household')).toBeNull();
+  });
+
+  it('should distinguish a failed list request from no households and allow retry', () => {
+    getHouseholds.mockReturnValueOnce(
+      throwError(() => new HttpErrorResponse({ status: 500 }))
+    );
+    render();
+
+    expect(fixture.nativeElement.textContent).toContain('Unable to complete the request.');
     expect(fixture.nativeElement.textContent)
-      .toContain('Owner');
+      .not.toContain("You don't belong to any households yet.");
+    expect(clearSelection).not.toHaveBeenCalled();
+
+    click('.retry-load');
+
+    expect(getHouseholds).toHaveBeenCalledTimes(2);
+    expect(fixture.nativeElement.querySelector('.selected-household').textContent)
+      .toContain(firstHousehold.name);
+  });
+
+  it('should clear the account preference after successful sign out and navigate to login', () => {
+    render();
+    click('.sign-out');
+
+    expect(logout).toHaveBeenCalled();
+    expect(clearSelection).toHaveBeenCalledWith(userId);
+    expect(navigateByUrl).toHaveBeenCalledWith('/login');
+    expect(fixture.nativeElement.querySelector('.selected-household')).toBeNull();
+  });
+
+  it('should preserve the current household when sign out fails', () => {
+    logout.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+    render();
+    click('.sign-out');
+
+    expect(clearSelection).not.toHaveBeenCalled();
+    expect(navigateByUrl).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.querySelector('.selected-household').textContent)
+      .toContain(firstHousehold.name);
+    expect(fixture.nativeElement.textContent).toContain('Unable to complete the request.');
   });
 });

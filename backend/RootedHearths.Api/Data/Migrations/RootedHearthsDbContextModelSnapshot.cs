@@ -163,6 +163,14 @@ namespace RootedHearths.Api.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at_utc");
 
+                    b.Property<DateTimeOffset?>("DeletedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at_utc");
+
+                    b.Property<Guid?>("DeletedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("deleted_by_user_id");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(120)
@@ -171,7 +179,10 @@ namespace RootedHearths.Api.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.ToTable("households", (string)null);
+                    b.ToTable("households", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_household_deletion", "(deleted_at_utc IS NULL AND deleted_by_user_id IS NULL)\r\nOR\r\n(deleted_at_utc IS NOT NULL AND deleted_by_user_id IS NOT NULL)");
+                        });
                 });
 
             modelBuilder.Entity("RootedHearths.Api.Households.HouseholdMembership", b =>

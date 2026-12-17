@@ -7,6 +7,8 @@ Modules: Identity, Households, Calendar, Grocery, Tasks, Dashboard, Media, Perso
 ## Data boundaries
 Users have memberships in one or more households. Personal records have explicit owners; shared records belong to a household. Every query and write uses authenticated ownership/membership checks, regardless of the active household shown by the client. Real-time groups are not trusted authorization boundaries. Membership revocation must invalidate access. Stored user layouts reference registered widget identifiers, never executable user code.
 
+The household management module and active household selection are described in [Household management](HOUSEHOLD-MANAGEMENT.md). The browser preference is never an authorization decision.
+
 Events store instants plus applicable time zone metadata; date-only events retain dates, not UTC midnight conversions. Recurrence follows the source's intended time zone. Clients display instants in their current device zone.
 
 ## Integrations

@@ -92,5 +92,18 @@ public class AuthenticationTests
         Assert.Equal(HttpStatusCode.Unauthorized, list.StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, detail.StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, create.StatusCode);
+
+        using var delete = await _client.PostAsJsonAsync(
+            $"/api/households/{Guid.NewGuid()}/delete",
+            new { ConfirmationName = "Test Household" });
+
+        Assert.Equal(HttpStatusCode.Unauthorized, delete.StatusCode);
+
+        using var deleted = await _client.GetAsync("/api/households/deleted");
+        using var restore = await _client.PostAsync(
+            $"/api/households/{Guid.NewGuid()}/restore", null);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, deleted.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, restore.StatusCode);
     }
 }

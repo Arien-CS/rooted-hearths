@@ -1,0 +1,485 @@
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { Router } from '@angular/router';
+import { of, throwError } from 'rxjs';
+import { HttpErrorResponse } from '@angular/common/http';
+import { vi } from 'vitest';
+
+import { HouseholdManagement } from './household-management';
+import { AuthService } from '../../core/services/auth.service';
+import { HouseholdService } from '../../core/services/household.service';
+import { HouseholdSelectionService } from '../../core/services/household-selection.service';
+
+describe('HouseholdManagement', () => {
+  let fixture: ComponentFixture<HouseholdManagement>;
+
+  const getHouseholds = vi.fn();
+  const createHousehold = vi.fn();
+  const renameHousehold = vi.fn();
+  const getDeletedHouseholds = vi.fn();
+  const deleteHousehold = vi.fn();
+  const restoreHousehold = vi.fn();
+  const getSession = vi.fn();
+  const logout = vi.fn();
+  const navigateByUrl = vi.fn();
+  const getSelection = vi.fn();
+  const saveSelection = vi.fn();
+  const clearSelection = vi.fn();
+
+  const userId = 'test-user-id';
+
+  const household = {
+    id: 'test-household-id',
+    name: 'Test Household',
+    role: 'Owner'
+  };
+
+  const secondHousehold = {
+    id: 'second-household-id',
+    name: 'Second Household',
+    role: 'Member'
+  };
+
+  beforeEach(async () => {
+    getHouseholds.mockReset();
+    createHousehold.mockReset();
+    renameHousehold.mockReset();
+    getDeletedHouseholds.mockReset();
+    deleteHousehold.mockReset();
+    restoreHousehold.mockReset();
+    getSession.mockReset();
+    logout.mockReset();
+    navigateByUrl.mockReset();
+    getSelection.mockReset();
+    saveSelection.mockReset();
+    clearSelection.mockReset();
+
+    getHouseholds.mockReturnValue(of([]));
+    createHousehold.mockReturnValue(of(household));
+    getDeletedHouseholds.mockReturnValue(of([]));
+    deleteHousehold.mockReturnValue(of(undefined));
+    restoreHousehold.mockReturnValue(of(household));
+    getSession.mockReturnValue(of({ userId }));
+    logout.mockReturnValue(of(undefined));
+    navigateByUrl.mockResolvedValue(true);
+    getSelection.mockReturnValue(null);
+
+    await TestBed.configureTestingModule({
+      imports: [HouseholdManagement],
+      providers: [
+        {
+          provide: HouseholdService,
+          useValue: {
+            getHouseholds,
+            createHousehold,
+            renameHousehold,
+            getDeletedHouseholds,
+            deleteHousehold,
+            restoreHousehold
+          }
+        },
+        {
+          provide: AuthService,
+          useValue: { getSession, logout }
+        },
+        {
+          provide: HouseholdSelectionService,
+          useValue: { getSelection, saveSelection, clearSelection }
+        },
+        {
+          provide: Router,
+          useValue: { navigateByUrl }
+        }
+      ]
+    }).compileComponents();
+
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+  });
+
+  function submitForm(): Event {
+    const event = new Event('submit', {
+      bubbles: true,
+      cancelable: true
+    });
+
+    fixture.nativeElement
+      .querySelector('.create-form')
+      .dispatchEvent(event);
+
+    fixture.detectChanges();
+
+    return event;
+  }
+
+  it('should display an empty household list', () => {
+    expect(fixture.nativeElement.textContent)
+      .toContain("You don't belong to any households yet.");
+  });
+
+  it('should reject an empty household name', () => {
+    submitForm();
+
+    expect(createHousehold).not.toHaveBeenCalled();
+  });
+
+  it('should create a household without refreshing the page', () => {
+    const input: HTMLInputElement =
+      fixture.nativeElement.querySelector('#household-name');
+
+    input.value = 'Test Household';
+    input.dispatchEvent(new Event('input'));
+
+    fixture.detectChanges();
+
+    const event = submitForm();
+
+    expect(event.defaultPrevented).toBe(true);
+
+    expect(createHousehold)
+      .toHaveBeenCalledWith('Test Household');
+
+    expect(fixture.nativeElement.textContent)
+      .toContain('Test Household');
+
+    expect(fixture.nativeElement.textContent)
+      .toContain('Owner');
+
+    expect(saveSelection).toHaveBeenCalledWith(userId, household.id);
+  });
+  it('should display an error for duplicate household names', () => {
+    createHousehold.mockReturnValue(
+      throwError(() => new HttpErrorResponse({
+        status: 409
+      }))
+    );
+
+    const input: HTMLInputElement =
+      fixture.nativeElement.querySelector('#household-name');
+
+    input.value = 'Test Household';
+    input.dispatchEvent(new Event('input'));
+
+    fixture.detectChanges();
+
+    submitForm();
+
+    expect(fixture.nativeElement.textContent)
+      .toContain(
+        'You already belong to a household with this name.'
+      );
+  });
+
+  it('should allow an owner to rename a household', () => {
+    fixture.destroy();
+
+    getHouseholds.mockReturnValue(of([household]));
+
+    renameHousehold.mockReturnValue(
+      of({
+        ...household,
+        name: 'Renamed Household'
+      })
+    );
+
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+
+    const input: HTMLInputElement =
+      fixture.nativeElement.querySelector('#rename-household');
+
+    expect(input.value).toBe(household.name);
+
+    input.value = 'Renamed Household';
+    input.dispatchEvent(new Event('input'));
+
+    fixture.detectChanges();
+
+    const event = new Event('submit', {
+      bubbles: true,
+      cancelable: true
+    });
+
+    fixture.nativeElement
+      .querySelector('.rename-form')
+      .dispatchEvent(event);
+
+    fixture.detectChanges();
+
+    expect(event.defaultPrevented).toBe(true);
+
+    expect(renameHousehold).toHaveBeenCalledWith(
+      household.id,
+      'Renamed Household'
+    );
+
+    expect(fixture.nativeElement.textContent)
+      .toContain('Renamed Household');
+  });
+
+
+  it('should hide rename controls from regular members', () => {
+    fixture.destroy();
+
+    getHouseholds.mockReturnValue(
+      of([{
+        ...household,
+        role: 'Member'
+      }])
+    );
+
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+
+    expect(
+      fixture.nativeElement.querySelector('.rename-form')
+    ).toBeNull();
+
+    expect(renameHousehold).not.toHaveBeenCalled();
+  });
+
+
+  it('should show rename controls to administrators', () => {
+    fixture.destroy();
+
+    getHouseholds.mockReturnValue(
+      of([{
+        ...household,
+        role: 'Administrator'
+      }])
+    );
+
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+
+    expect(
+      fixture.nativeElement.querySelector('.rename-form')
+    ).not.toBeNull();
+  });
+
+  const deleted = {
+    id: household.id,
+    name: household.name,
+    deletedAtUtc: '2026-01-01T00:00:00Z',
+    restoreUntilUtc: '2026-01-31T00:00:00Z'
+  };
+
+  function click(selector: string): void {
+    fixture.nativeElement.querySelector(selector).click();
+    fixture.detectChanges();
+  }
+
+  it('should require exact confirmation before deleting and then show recently deleted', () => {
+    fixture.destroy();
+    getHouseholds.mockReturnValue(of([household]));
+    getDeletedHouseholds.mockReturnValue(of([deleted]));
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+
+    click('.delete-start');
+    const input: HTMLInputElement =
+      fixture.nativeElement.querySelector('#delete-confirmation');
+    const submit = () => {
+      fixture.nativeElement.querySelector('.delete-form').dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true })
+      );
+      fixture.detectChanges();
+    };
+
+    input.value = 'Wrong name';
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    submit();
+    expect(deleteHousehold).not.toHaveBeenCalled();
+
+    input.value = household.name;
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    clearSelection.mockClear();
+    submit();
+    expect(deleteHousehold).toHaveBeenCalledWith(household.id, household.name);
+    expect(fixture.nativeElement.querySelector('.household-option')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.deleted-household')).toBeTruthy();
+    expect(clearSelection).toHaveBeenCalledWith(userId);
+  });
+
+  it('should hide deletion controls for administrators', () => {
+    fixture.destroy();
+    getHouseholds.mockReturnValue(of([{ ...household, role: 'Administrator' }]));
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.delete-start')).toBeNull();
+  });
+
+  it('should restore a household into the active list', () => {
+    getDeletedHouseholds.mockReturnValue(of([deleted]));
+    click('.deleted-toggle');
+    click('.restore-button');
+    expect(restoreHousehold).toHaveBeenCalledWith(household.id);
+    expect(fixture.nativeElement.querySelector('.deleted-household')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.household-option').textContent)
+      .toContain(household.name);
+    expect(saveSelection).toHaveBeenCalledWith(userId, household.id);
+  });
+
+  it('should retain deleted households when restoration conflicts', () => {
+    getDeletedHouseholds.mockReturnValue(of([deleted]));
+    restoreHousehold.mockReturnValue(
+      throwError(() => new HttpErrorResponse({ status: 409 }))
+    );
+    click('.deleted-toggle');
+    click('.restore-button');
+    expect(fixture.nativeElement.querySelector('.deleted-household')).toBeTruthy();
+    expect(fixture.nativeElement.textContent)
+      .toContain('Rename the active household with this name before restoring.');
+  });
+
+  it('should distinguish a failed deleted list request from an empty list and allow retry', () => {
+    getDeletedHouseholds.mockReturnValueOnce(
+      throwError(() => new HttpErrorResponse({ status: 500 }))
+    ).mockReturnValue(of([deleted]));
+
+    click('.deleted-toggle');
+    expect(fixture.nativeElement.textContent)
+      .toContain('Unable to load recently deleted households.');
+    expect(fixture.nativeElement.textContent)
+      .not.toContain('No recoverable households.');
+
+    click('.deleted-retry');
+    expect(getDeletedHouseholds).toHaveBeenCalledTimes(2);
+    expect(fixture.nativeElement.querySelector('.deleted-household')).toBeTruthy();
+    expect(fixture.nativeElement.querySelector('.deleted-retry')).toBeNull();
+  });
+
+  it('should select the remembered household when it is still accessible', () => {
+    fixture.destroy();
+    getHouseholds.mockReturnValue(of([household, secondHousehold]));
+    getSelection.mockReturnValue(secondHousehold.id);
+
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+
+    expect(getSession).toHaveBeenCalled();
+    expect(getSelection).toHaveBeenCalledWith(userId);
+    expect(fixture.nativeElement.querySelector('.selected-household h3').textContent)
+      .toContain(secondHousehold.name);
+    expect(fixture.nativeElement.querySelector('.household-option.selected').textContent)
+      .toContain(secondHousehold.name);
+  });
+
+  it('should choose an accessible household instead of a stale saved selection', () => {
+    fixture.destroy();
+    getHouseholds.mockReturnValue(of([household, secondHousehold]));
+    getSelection.mockReturnValue('no-longer-accessible-id');
+
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('.selected-household h3').textContent)
+      .toContain(household.name);
+    expect(saveSelection).toHaveBeenCalledWith(userId, household.id);
+  });
+
+  it('should save the household selected by the authenticated user', () => {
+    fixture.destroy();
+    getHouseholds.mockReturnValue(of([household, secondHousehold]));
+
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+    saveSelection.mockClear();
+
+    const options: NodeListOf<HTMLButtonElement> =
+      fixture.nativeElement.querySelectorAll('.household-option');
+    options[1].click();
+    fixture.detectChanges();
+
+    expect(saveSelection).toHaveBeenCalledWith(userId, secondHousehold.id);
+    expect(fixture.nativeElement.querySelector('.selected-household h3').textContent)
+      .toContain(secondHousehold.name);
+  });
+
+  it('should clear a stale selection when there are no accessible households', () => {
+    fixture.destroy();
+    getSelection.mockReturnValue(household.id);
+    clearSelection.mockClear();
+
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('.selected-household')).toBeNull();
+    expect(clearSelection).toHaveBeenCalledWith(userId);
+  });
+
+  it('should remember another accessible household after deleting the selected household', () => {
+    fixture.destroy();
+    getHouseholds.mockReturnValue(of([household, secondHousehold]));
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+    saveSelection.mockClear();
+
+    click('.delete-start');
+    const input: HTMLInputElement =
+      fixture.nativeElement.querySelector('#delete-confirmation');
+    input.value = household.name;
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    fixture.nativeElement.querySelector('.delete-form').dispatchEvent(
+      new Event('submit', { bubbles: true, cancelable: true })
+    );
+    fixture.detectChanges();
+
+    expect(deleteHousehold).toHaveBeenCalledWith(household.id, household.name);
+    expect(saveSelection).toHaveBeenCalledWith(userId, secondHousehold.id);
+    expect(fixture.nativeElement.querySelector('.selected-household h3').textContent)
+      .toContain(secondHousehold.name);
+  });
+
+  it('should clear this account selection after successful logout', () => {
+    fixture.destroy();
+    getHouseholds.mockReturnValue(of([household]));
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+    clearSelection.mockClear();
+
+    click('.dashboard-header button');
+
+    expect(logout).toHaveBeenCalled();
+    expect(clearSelection).toHaveBeenCalledWith(userId);
+    expect(navigateByUrl).toHaveBeenCalledWith('/login');
+  });
+
+  it('should preserve the selection when logout fails', () => {
+    fixture.destroy();
+    getHouseholds.mockReturnValue(of([household]));
+    logout.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+    clearSelection.mockClear();
+
+    click('.dashboard-header button');
+
+    expect(clearSelection).not.toHaveBeenCalled();
+    expect(navigateByUrl).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.querySelector('.selected-household h3').textContent)
+      .toContain(household.name);
+  });
+
+  it('should not load households if the authenticated session cannot be retrieved', () => {
+    fixture.destroy();
+    getSession.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 401 })));
+    getHouseholds.mockClear();
+    getSelection.mockClear();
+
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+
+    expect(getHouseholds).not.toHaveBeenCalled();
+    expect(getSelection).not.toHaveBeenCalled();
+    expect(navigateByUrl).toHaveBeenCalledWith('/login');
+  });
+
+  it('should navigate back to the dashboard', () => {
+    click('.dashboard-back');
+
+    expect(navigateByUrl).toHaveBeenCalledWith('/dashboard');
+  });
+});

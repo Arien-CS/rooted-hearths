@@ -1,6 +1,7 @@
 import { Routes } from '@angular/router';
 import { Login } from './features/auth/login';
 import { Dashboard } from './features/dashboard/dashboard';
+import { HouseholdManagement } from './features/households/household-management';
 import { authGuard } from './core/guards/auth.guard';
 
 export const routes: Routes = [
@@ -16,6 +17,11 @@ export const routes: Routes = [
   {
     path: 'dashboard',
     component: Dashboard,
+    canActivate: [authGuard]
+  },
+  {
+    path: 'households',
+    component: HouseholdManagement,
     canActivate: [authGuard]
   },
   {
