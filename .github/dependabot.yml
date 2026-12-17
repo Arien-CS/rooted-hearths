@@ -1,0 +1,25 @@
+version: 2
+
+updates:
+  # Angular and frontend dependencies
+  - package-ecosystem: "npm"
+    directory: "/frontend"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
+  # ASP.NET Core dependencies
+  - package-ecosystem: "nuget"
+    directories:
+      - "/backend/RootedHearths.Api"
+      - "/tests/RootedHearths.Api.Tests"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
+  # GitHub Actions dependencies
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
