@@ -1,0 +1,37 @@
+# Household management
+
+The authenticated dashboard shows the active household and links to the household management page at `/households`. Management handles creation, renaming, deletion and restoration. Both routes require an authenticated session.
+
+## Access and lifecycle
+
+| Operation | Owner | Administrator | Member |
+|---|---|---|---|
+| View active household | Yes | Yes | Yes |
+| Rename | Yes | Yes | No |
+| Soft-delete | Yes | No | No |
+| List recoverable deleted households | Yes | No | No |
+| Restore | Yes | No | No |
+
+All role checks apply only to active memberships. Missing or inaccessible household IDs return 404; an active member attempting an operation beyond their role receives 403.
+
+The household creator becomes an active owner. Names are trimmed and compared case-insensitively against the acting user's active household list. This permits unrelated accounts to use the same name. The rule does not guarantee uniqueness across all members' lists; reassess it when invitations and multi-user management are implemented.
+
+Deletion requires exact-name confirmation, records the responsible user and UTC timestamp, and preserves the household ID and memberships. Normal list, detail and rename operations exclude deleted households. Active owners may recover a household within 30 days, if no active household in their own list conflicts with the name. Expired records remain stored; permanent cleanup, retention policy and backup-aware deletion are not implemented.
+
+The selected household ID is remembered per account in browser storage. It is revalidated against the server's authorized list on load. Missing or revoked selections fall back to an accessible household, or clear when none exist. Explicit successful logout clears the account's stored selection. This is a device-local preference, not a permission grant or cross-device synchronization mechanism.
+
+## HTTP API
+
+All endpoints below are under `/api/households`. Authenticated responses use no-store caching; mutations require CSRF validation.
+
+| Method and path | Result |
+|---|---|
+| GET / | Active households for the caller |
+| GET /{id} | Active household detail |
+| POST / | Create a household using a name |
+| PATCH /{id} | Rename a household using a name |
+| POST /{id}/delete | Soft-delete using confirmationName |
+| GET /deleted | Recoverable deleted households owned by caller |
+| POST /{id}/restore | Restore a household within its recovery window |
+
+Invitation-only registration, member administration, audit logging and permanent retention cleanup remain planned. Do not expose real private household data until production security and recovery controls have been validated.

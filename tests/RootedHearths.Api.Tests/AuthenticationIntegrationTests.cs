@@ -780,4 +780,356 @@ public class AuthenticationIntegrationTests
             await DeleteTestUserAsync(factory, otherEmail);
         }
     }
+
+    [Fact]
+    public async Task Households_SoftDeletionEnforcesOwnershipAndPreservesData()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+
+        using var ownerClient = factory.CreateClient(
+            new WebApplicationFactoryClientOptions
+            {
+                AllowAutoRedirect = false,
+                HandleCookies = true
+            });
+
+        using var otherClient = factory.CreateClient(
+            new WebApplicationFactoryClientOptions
+            {
+                AllowAutoRedirect = false,
+                HandleCookies = true
+            });
+
+        var ownerEmail = await CreateTestUserAsync(factory);
+        var otherEmail = await CreateTestUserAsync(factory);
+
+        try
+        {
+            using var ownerLogin = await LoginAsync(
+                ownerClient, ownerEmail, TestPassword,
+                await GetCsrfTokenAsync(ownerClient));
+            using var otherLogin = await LoginAsync(
+                otherClient, otherEmail, TestPassword,
+                await GetCsrfTokenAsync(otherClient));
+
+            Assert.Equal(HttpStatusCode.NoContent, ownerLogin.StatusCode);
+            Assert.Equal(HttpStatusCode.NoContent, otherLogin.StatusCode);
+
+            var ownerToken = await GetCsrfTokenAsync(ownerClient);
+            var otherToken = await GetCsrfTokenAsync(otherClient);
+            const string name = "Deletion Test Household";
+
+            async Task<HouseholdSummary> CreateAsync()
+            {
+                using var request = new HttpRequestMessage(
+                    HttpMethod.Post, "/api/households");
+                request.Headers.Add("X-XSRF-TOKEN", ownerToken);
+                request.Content = JsonContent.Create(new { Name = name });
+
+                using var response = await ownerClient.SendAsync(request);
+                Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+
+                var result = await response.Content
+                    .ReadFromJsonAsync<HouseholdSummary>();
+                Assert.NotNull(result);
+                return result!;
+            }
+
+            var household = await CreateAsync();
+            var url = $"/api/households/{household.Id}";
+
+            async Task<HttpStatusCode> DeleteAsync(
+                HttpClient client,
+                string? token,
+                string confirmation)
+            {
+                using var request = new HttpRequestMessage(
+                    HttpMethod.Post, url + "/delete");
+
+                if (token is not null)
+                {
+                    request.Headers.Add("X-XSRF-TOKEN", token);
+                }
+
+                request.Content = JsonContent.Create(new
+                {
+                    ConfirmationName = confirmation
+                });
+
+                using var response = await client.SendAsync(request);
+                return response.StatusCode;
+            }
+
+            Assert.Equal(HttpStatusCode.BadRequest,
+                await DeleteAsync(ownerClient, null, name));
+            Assert.Equal(HttpStatusCode.BadRequest,
+                await DeleteAsync(ownerClient, ownerToken, "Wrong name"));
+            Assert.Equal(HttpStatusCode.BadRequest,
+                await DeleteAsync(ownerClient, ownerToken, name.ToUpperInvariant()));
+            Assert.Equal(HttpStatusCode.NotFound,
+                await DeleteAsync(otherClient, otherToken, name));
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider
+                .GetRequiredService<RootedHearthsDbContext>();
+
+            var owner = await database.Users.SingleAsync(
+                user => user.Email == ownerEmail);
+            var otherUser = await database.Users.SingleAsync(
+                user => user.Email == otherEmail);
+
+            var membership = new HouseholdMembership
+            {
+                HouseholdId = household.Id,
+                UserId = otherUser.Id,
+                Role = HouseholdRole.Member,
+                Status = MembershipStatus.Active
+            };
+            database.HouseholdMemberships.Add(membership);
+            await database.SaveChangesAsync();
+
+            Assert.Equal(HttpStatusCode.Forbidden,
+                await DeleteAsync(otherClient, otherToken, name));
+
+            membership.Role = HouseholdRole.Administrator;
+            await database.SaveChangesAsync();
+
+            Assert.Equal(HttpStatusCode.Forbidden,
+                await DeleteAsync(otherClient, otherToken, name));
+
+            membership.Status = MembershipStatus.Revoked;
+            await database.SaveChangesAsync();
+
+            Assert.Equal(HttpStatusCode.NotFound,
+                await DeleteAsync(otherClient, otherToken, name));
+
+            membership.Status = MembershipStatus.Active;
+            await database.SaveChangesAsync();
+
+            var before = await ownerClient.GetAsync(url);
+            Assert.Equal(HttpStatusCode.OK, before.StatusCode);
+
+            Assert.Equal(HttpStatusCode.NoContent,
+                await DeleteAsync(ownerClient, ownerToken, name));
+            Assert.Equal(HttpStatusCode.NotFound,
+                await DeleteAsync(ownerClient, ownerToken, name));
+
+            using var ownerDetail = await ownerClient.GetAsync(url);
+            using var otherDetail = await otherClient.GetAsync(url);
+            Assert.Equal(HttpStatusCode.NotFound, ownerDetail.StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, otherDetail.StatusCode);
+
+            var ownerList = await ownerClient
+                .GetFromJsonAsync<HouseholdSummary[]>("/api/households");
+            var otherList = await otherClient
+                .GetFromJsonAsync<HouseholdSummary[]>("/api/households");
+            Assert.NotNull(ownerList);
+            Assert.NotNull(otherList);
+            Assert.Empty(ownerList!);
+            Assert.Empty(otherList!);
+
+            using var renameRequest = new HttpRequestMessage(
+                HttpMethod.Patch, url);
+            renameRequest.Headers.Add("X-XSRF-TOKEN", ownerToken);
+            renameRequest.Content = JsonContent.Create(new { Name = "Hidden" });
+            using var rename = await ownerClient.SendAsync(renameRequest);
+            Assert.Equal(HttpStatusCode.NotFound, rename.StatusCode);
+
+            var deleted = await database.Households.AsNoTracking()
+                .SingleAsync(item => item.Id == household.Id);
+            Assert.NotNull(deleted.DeletedAtUtc);
+            Assert.Equal<Guid?>(owner.Id, deleted.DeletedByUserId);
+            Assert.Equal(name, deleted.Name);
+            Assert.Equal(2, await database.HouseholdMemberships.CountAsync(
+                item => item.HouseholdId == household.Id));
+
+            // Deleted names no longer block creation.
+            var replacement = await CreateAsync();
+            Assert.NotEqual(household.Id, replacement.Id);
+        }
+        finally
+        {
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, otherEmail);
+        }
+    }
+    [Fact]
+    public async Task Households_RestoreRequiresOwnerAndValidRecoveryWindow()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+
+        using var ownerClient = factory.CreateClient(
+            new WebApplicationFactoryClientOptions
+            {
+                AllowAutoRedirect = false,
+                HandleCookies = true
+            });
+        using var otherClient = factory.CreateClient(
+            new WebApplicationFactoryClientOptions
+            {
+                AllowAutoRedirect = false,
+                HandleCookies = true
+            });
+
+        var ownerEmail = await CreateTestUserAsync(factory);
+        var otherEmail = await CreateTestUserAsync(factory);
+
+        try
+        {
+            using var ownerLogin = await LoginAsync(
+                ownerClient, ownerEmail, TestPassword,
+                await GetCsrfTokenAsync(ownerClient));
+            using var otherLogin = await LoginAsync(
+                otherClient, otherEmail, TestPassword,
+                await GetCsrfTokenAsync(otherClient));
+            Assert.Equal(HttpStatusCode.NoContent, ownerLogin.StatusCode);
+            Assert.Equal(HttpStatusCode.NoContent, otherLogin.StatusCode);
+
+            var ownerToken = await GetCsrfTokenAsync(ownerClient);
+            var otherToken = await GetCsrfTokenAsync(otherClient);
+
+            async Task<HttpResponseMessage> ActionAsync(
+                HttpClient client, string? token, HttpMethod method,
+                string url, object? body = null)
+            {
+                using var request = new HttpRequestMessage(method, url);
+                if (token is not null)
+                {
+                    request.Headers.Add("X-XSRF-TOKEN", token);
+                }
+
+                if (body is not null)
+                {
+                    request.Content = JsonContent.Create(body);
+                }
+
+                return await client.SendAsync(request);
+            }
+
+            async Task<HouseholdSummary> CreateAsync(string name)
+            {
+                using var response = await ActionAsync(
+                    ownerClient, ownerToken, HttpMethod.Post,
+                    "/api/households", new { Name = name });
+                Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+                var household = await response.Content
+                    .ReadFromJsonAsync<HouseholdSummary>();
+                Assert.NotNull(household);
+                return household!;
+            }
+
+            async Task DeleteAsync(HouseholdSummary household)
+            {
+                using var response = await ActionAsync(
+                    ownerClient, ownerToken, HttpMethod.Post,
+                    $"/api/households/{household.Id}/delete",
+                    new { ConfirmationName = household.Name });
+                Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+            }
+
+            async Task<HttpStatusCode> RestoreAsync(
+                HttpClient client, string? token, Guid id)
+            {
+                using var response = await ActionAsync(
+                    client, token, HttpMethod.Post,
+                    $"/api/households/{id}/restore");
+                return response.StatusCode;
+            }
+
+            var household = await CreateAsync("Restore Test Household");
+            await DeleteAsync(household);
+
+            var deleted = await ownerClient
+                .GetFromJsonAsync<DeletedHouseholdSummary[]>("/api/households/deleted");
+            var entry = Assert.Single(deleted!);
+            Assert.Equal(household.Id, entry.Id);
+            Assert.Equal(entry.DeletedAtUtc.AddDays(30), entry.RestoreUntilUtc);
+
+            Assert.Equal(HttpStatusCode.BadRequest,
+                await RestoreAsync(ownerClient, null, household.Id));
+            Assert.Equal(HttpStatusCode.NotFound,
+                await RestoreAsync(otherClient, otherToken, household.Id));
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider
+                .GetRequiredService<RootedHearthsDbContext>();
+            var otherUser = await database.Users.SingleAsync(
+                user => user.Email == otherEmail);
+
+            var membership = new HouseholdMembership
+            {
+                HouseholdId = household.Id,
+                UserId = otherUser.Id,
+                Role = HouseholdRole.Administrator,
+                Status = MembershipStatus.Active
+            };
+            database.HouseholdMemberships.Add(membership);
+            await database.SaveChangesAsync();
+
+            Assert.Equal(HttpStatusCode.Forbidden,
+                await RestoreAsync(otherClient, otherToken, household.Id));
+            var otherDeleted = await otherClient
+                .GetFromJsonAsync<DeletedHouseholdSummary[]>("/api/households/deleted");
+            Assert.Empty(otherDeleted!);
+
+            membership.Status = MembershipStatus.Revoked;
+            await database.SaveChangesAsync();
+            Assert.Equal(HttpStatusCode.NotFound,
+                await RestoreAsync(otherClient, otherToken, household.Id));
+            membership.Status = MembershipStatus.Active;
+            await database.SaveChangesAsync();
+
+            // An active household with the same name blocks restoration.
+            var replacement = await CreateAsync(household.Name);
+            Assert.Equal(HttpStatusCode.Conflict,
+                await RestoreAsync(ownerClient, ownerToken, household.Id));
+
+            using var rename = await ActionAsync(
+                ownerClient, ownerToken, HttpMethod.Patch,
+                $"/api/households/{replacement.Id}",
+                new { Name = "Replacement Household" });
+            Assert.Equal(HttpStatusCode.OK, rename.StatusCode);
+
+            Assert.Equal(HttpStatusCode.OK,
+                await RestoreAsync(ownerClient, ownerToken, household.Id));
+            Assert.Equal(HttpStatusCode.NotFound,
+                await RestoreAsync(ownerClient, ownerToken, household.Id));
+
+            var restored = await otherClient.GetFromJsonAsync<HouseholdSummary>(
+                $"/api/households/{household.Id}");
+            Assert.NotNull(restored);
+            Assert.Equal("Administrator", restored!.Role);
+            Assert.Equal(household.Name, restored.Name);
+
+            var restoredRecord = await database.Households.AsNoTracking()
+                .SingleAsync(h => h.Id == household.Id);
+            Assert.Null(restoredRecord.DeletedAtUtc);
+            Assert.Null(restoredRecord.DeletedByUserId);
+
+            // An expired deleted household remains stored but is not recoverable.
+            var expired = await CreateAsync("Expired Household");
+            await DeleteAsync(expired);
+            await database.Households.Where(h => h.Id == expired.Id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(
+                    h => h.DeletedAtUtc,
+                    (DateTimeOffset?)DateTimeOffset.UtcNow.AddDays(-31)));
+
+            var remaining = await ownerClient
+                .GetFromJsonAsync<DeletedHouseholdSummary[]>("/api/households/deleted");
+            Assert.Empty(remaining!);
+            Assert.Equal(HttpStatusCode.Gone,
+                await RestoreAsync(ownerClient, ownerToken, expired.Id));
+            Assert.True(await database.Households.AnyAsync(
+                h => h.Id == expired.Id && h.DeletedAtUtc != null));
+        }
+        finally
+        {
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, otherEmail);
+        }
+    }
 }

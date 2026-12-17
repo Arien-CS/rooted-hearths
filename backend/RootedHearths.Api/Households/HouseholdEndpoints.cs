@@ -162,6 +162,132 @@ public static class HouseholdEndpoints
                 StatusCodes.Status500InternalServerError)
         };
     });
+
+        // Soft-delete a household after exact-name confirmation.
+        households.MapPost("/{id:guid}/delete", async (
+            Guid id,
+            DeleteHouseholdRequest request,
+            HttpContext context,
+            IAntiforgery antiforgery,
+            HouseholdService service,
+            CancellationToken cancellationToken) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+
+            if (!TryGetUserId(context, out var userId))
+            {
+                return Results.Unauthorized();
+            }
+
+            try
+            {
+                await antiforgery.ValidateRequestAsync(context);
+            }
+            catch (AntiforgeryValidationException)
+            {
+                return Results.BadRequest("Invalid security token.");
+            }
+
+            if (id == Guid.Empty
+                || string.IsNullOrWhiteSpace(request.ConfirmationName)
+                || request.ConfirmationName.Length > 120)
+            {
+                return Results.BadRequest("Invalid confirmation name.");
+            }
+
+            var status = await service.DeleteAsync(
+                userId,
+                id,
+                request.ConfirmationName,
+                cancellationToken);
+
+            return status switch
+            {
+                HouseholdDeleteStatus.Success =>
+                    Results.NoContent(),
+
+                HouseholdDeleteStatus.NotFound =>
+                    Results.NotFound(),
+
+                HouseholdDeleteStatus.Forbidden =>
+                    Results.StatusCode(StatusCodes.Status403Forbidden),
+
+                HouseholdDeleteStatus.ConfirmationMismatch =>
+                    Results.BadRequest(new
+                    {
+                        Message = "The household name does not match."
+                    }),
+
+                _ => Results.StatusCode(
+                    StatusCodes.Status500InternalServerError)
+            };
+        });
+
+        // List recoverable deleted households for active owners.
+        households.MapGet("/deleted", async (
+            HttpContext context,
+            HouseholdService service,
+            CancellationToken cancellationToken) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+
+            if (!TryGetUserId(context, out var userId))
+            {
+                return Results.Unauthorized();
+            }
+
+            return Results.Ok(await service.ListDeletedAsync(
+                userId, cancellationToken));
+        });
+
+        // Restore a deleted household during its recovery window.
+        households.MapPost("/{id:guid}/restore", async (
+            Guid id,
+            HttpContext context,
+            IAntiforgery antiforgery,
+            HouseholdService service,
+            CancellationToken cancellationToken) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+
+            if (!TryGetUserId(context, out var userId))
+            {
+                return Results.Unauthorized();
+            }
+
+            try
+            {
+                await antiforgery.ValidateRequestAsync(context);
+            }
+            catch (AntiforgeryValidationException)
+            {
+                return Results.BadRequest("Invalid security token.");
+            }
+
+            if (id == Guid.Empty)
+            {
+                return Results.BadRequest("Invalid household identifier.");
+            }
+
+            var result = await service.RestoreAsync(
+                userId, id, cancellationToken);
+
+            return result.Status switch
+            {
+                HouseholdRestoreStatus.Success => Results.Ok(result.Household),
+                HouseholdRestoreStatus.NotFound => Results.NotFound(),
+                HouseholdRestoreStatus.Forbidden =>
+                    Results.StatusCode(StatusCodes.Status403Forbidden),
+                HouseholdRestoreStatus.Expired =>
+                    Results.StatusCode(StatusCodes.Status410Gone),
+                HouseholdRestoreStatus.DuplicateName =>
+                    Results.Conflict(new
+                    {
+                        Message = "An active household already uses this name."
+                    }),
+                _ => Results.StatusCode(StatusCodes.Status500InternalServerError)
+            };
+        });
     }
 
     private static bool TryGetUserId(
@@ -177,5 +303,7 @@ public static class HouseholdEndpoints
 
     public record CreateHouseholdRequest(string? Name);
 
-public record RenameHouseholdRequest(string? Name);
+    public record RenameHouseholdRequest(string? Name);
+
+    public record DeleteHouseholdRequest(string? ConfirmationName);
 }

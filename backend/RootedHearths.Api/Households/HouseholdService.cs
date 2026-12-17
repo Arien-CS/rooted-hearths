@@ -50,6 +50,7 @@ public class HouseholdService
         .AnyAsync(membership =>
             membership.UserId == userId
             && membership.Status == MembershipStatus.Active
+            && membership.Household.DeletedAtUtc == null
             && EF.Functions.ILike(
                 membership.Household.Name,
                 pattern,
@@ -129,6 +130,7 @@ public class HouseholdService
             WHERE m.user_id = {userId}
                 AND m.household_id = {householdId}
                 AND m.status = 'Active'
+                AND h.deleted_at_utc IS NULL
             FOR UPDATE OF h, m
             """,
             cancellationToken);
@@ -138,7 +140,8 @@ public class HouseholdService
             .SingleOrDefaultAsync(m =>
                 m.UserId == userId
                 && m.HouseholdId == householdId
-                && m.Status == MembershipStatus.Active,
+                && m.Status == MembershipStatus.Active
+                && m.Household.DeletedAtUtc == null,
                 cancellationToken);
 
         if (membership is null)
@@ -162,6 +165,7 @@ public class HouseholdService
                 m.UserId == userId
                 && m.HouseholdId != householdId
                 && m.Status == MembershipStatus.Active
+                && m.Household.DeletedAtUtc == null
                 && EF.Functions.ILike(
                     m.Household.Name,
                     pattern,
@@ -187,6 +191,201 @@ public class HouseholdService
                 membership.Role.ToString())
         );
     }
+    public async Task<HouseholdDeleteStatus> DeleteAsync(
+        Guid userId,
+        Guid householdId,
+        string confirmationName,
+        CancellationToken cancellationToken = default)
+    {
+        await using var transaction =
+            await _database.Database.BeginTransactionAsync(
+                System.Data.IsolationLevel.ReadCommitted,
+                cancellationToken);
+
+        // Use the same lock order as creation and renaming.
+        await _database.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            SELECT 1 FROM "AspNetUsers"
+            WHERE "Id" = {userId}
+            FOR UPDATE
+            """,
+            cancellationToken);
+
+        await _database.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            SELECT 1
+            FROM household_memberships AS m
+            INNER JOIN households AS h
+                ON m.household_id = h.id
+            WHERE m.user_id = {userId}
+                AND m.household_id = {householdId}
+                AND m.status = 'Active'
+                AND h.deleted_at_utc IS NULL
+            FOR UPDATE OF h, m
+            """,
+            cancellationToken);
+
+        var membership = await _database.HouseholdMemberships
+            .Include(m => m.Household)
+            .SingleOrDefaultAsync(m =>
+                m.UserId == userId
+                && m.HouseholdId == householdId
+                && m.Status == MembershipStatus.Active
+                && m.Household.DeletedAtUtc == null,
+                cancellationToken);
+
+        if (membership is null)
+        {
+            return HouseholdDeleteStatus.NotFound;
+        }
+
+        if (membership.Role != HouseholdRole.Owner)
+        {
+            return HouseholdDeleteStatus.Forbidden;
+        }
+
+        if (!string.Equals(
+            confirmationName,
+            membership.Household.Name,
+            StringComparison.Ordinal))
+        {
+            return HouseholdDeleteStatus.ConfirmationMismatch;
+        }
+
+        membership.Household.DeletedAtUtc = DateTimeOffset.UtcNow;
+        membership.Household.DeletedByUserId = userId;
+
+        await _database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return HouseholdDeleteStatus.Success;
+    }
+
+    private const int RestoreWindowDays = 30;
+
+    public async Task<IReadOnlyList<DeletedHouseholdSummary>> ListDeletedAsync(
+        Guid userId,
+        CancellationToken cancellationToken = default)
+    {
+        var cutoff = DateTimeOffset.UtcNow.AddDays(-RestoreWindowDays);
+
+        var deleted = await _database.HouseholdMemberships
+            .AsNoTracking()
+            .Where(m =>
+                m.UserId == userId
+                && m.Status == MembershipStatus.Active
+                && m.Role == HouseholdRole.Owner
+                && m.Household.DeletedAtUtc > cutoff)
+            .OrderByDescending(m => m.Household.DeletedAtUtc)
+            .ThenBy(m => m.HouseholdId)
+            .Select(m => new
+            {
+                Id = m.HouseholdId,
+                m.Household.Name,
+                DeletedAtUtc = m.Household.DeletedAtUtc!.Value
+            })
+            .ToListAsync(cancellationToken);
+
+        return deleted.Select(h => new DeletedHouseholdSummary(
+            h.Id,
+            h.Name,
+            h.DeletedAtUtc,
+            h.DeletedAtUtc.AddDays(RestoreWindowDays)))
+            .ToList();
+    }
+
+    public async Task<(HouseholdRestoreStatus Status, HouseholdSummary? Household)>
+        RestoreAsync(
+            Guid userId,
+            Guid householdId,
+            CancellationToken cancellationToken = default)
+    {
+        await using var transaction =
+            await _database.Database.BeginTransactionAsync(
+                System.Data.IsolationLevel.ReadCommitted,
+                cancellationToken);
+
+        // Coordinate with creation, renaming and deletion.
+        await _database.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            SELECT 1 FROM "AspNetUsers"
+            WHERE "Id" = {userId}
+            FOR UPDATE
+            """,
+            cancellationToken);
+
+        await _database.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            SELECT 1
+            FROM household_memberships AS m
+            INNER JOIN households AS h
+                ON m.household_id = h.id
+            WHERE m.user_id = {userId}
+                AND m.household_id = {householdId}
+                AND m.status = 'Active'
+                AND h.deleted_at_utc IS NOT NULL
+            FOR UPDATE OF h, m
+            """,
+            cancellationToken);
+
+        var membership = await _database.HouseholdMemberships
+            .Include(m => m.Household)
+            .SingleOrDefaultAsync(m =>
+                m.UserId == userId
+                && m.HouseholdId == householdId
+                && m.Status == MembershipStatus.Active
+                && m.Household.DeletedAtUtc != null,
+                cancellationToken);
+
+        if (membership is null)
+        {
+            return (HouseholdRestoreStatus.NotFound, null);
+        }
+
+        if (membership.Role != HouseholdRole.Owner)
+        {
+            return (HouseholdRestoreStatus.Forbidden, null);
+        }
+
+        var household = membership.Household;
+
+        if (household.DeletedAtUtc <=
+            DateTimeOffset.UtcNow.AddDays(-RestoreWindowDays))
+        {
+            return (HouseholdRestoreStatus.Expired, null);
+        }
+
+        var pattern = household.Name
+            .Replace("\\", "\\\\")
+            .Replace("%", "\\%")
+            .Replace("_", "\\_");
+
+        var duplicate = await _database.HouseholdMemberships
+            .AnyAsync(m =>
+                m.UserId == userId
+                && m.HouseholdId != householdId
+                && m.Status == MembershipStatus.Active
+                && m.Household.DeletedAtUtc == null
+                && EF.Functions.ILike(
+                    m.Household.Name, pattern, "\\"),
+                cancellationToken);
+
+        if (duplicate)
+        {
+            return (HouseholdRestoreStatus.DuplicateName, null);
+        }
+
+        household.DeletedAtUtc = null;
+        household.DeletedByUserId = null;
+
+        await _database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return (HouseholdRestoreStatus.Success,
+            new HouseholdSummary(household.Id, household.Name,
+                membership.Role.ToString()));
+    }
+
     public async Task<IReadOnlyList<HouseholdSummary>> ListAsync(
         Guid userId,
         CancellationToken cancellationToken = default)
@@ -195,7 +394,8 @@ public class HouseholdService
             .AsNoTracking()
             .Where(membership =>
                 membership.UserId == userId
-                && membership.Status == MembershipStatus.Active)
+                && membership.Status == MembershipStatus.Active
+                && membership.Household.DeletedAtUtc == null)
             .OrderBy(membership => membership.Household.Name)
             .ThenBy(membership => membership.HouseholdId)
             .Select(membership => new
@@ -224,7 +424,8 @@ public class HouseholdService
             .Where(membership =>
                 membership.UserId == userId
                 && membership.HouseholdId == householdId
-                && membership.Status == MembershipStatus.Active)
+                && membership.Status == MembershipStatus.Active
+                && membership.Household.DeletedAtUtc == null)
             .Select(membership => new
             {
                 Id = membership.HouseholdId,
@@ -252,5 +453,28 @@ public enum HouseholdRenameStatus
     Success,
     NotFound,
     Forbidden,
+    DuplicateName
+}
+
+public enum HouseholdDeleteStatus
+{
+    Success,
+    NotFound,
+    Forbidden,
+    ConfirmationMismatch
+}
+
+public record DeletedHouseholdSummary(
+    Guid Id,
+    string Name,
+    DateTimeOffset DeletedAtUtc,
+    DateTimeOffset RestoreUntilUtc);
+
+public enum HouseholdRestoreStatus
+{
+    Success,
+    NotFound,
+    Forbidden,
+    Expired,
     DuplicateName
 }

@@ -9,6 +9,13 @@ export interface HouseholdSummary {
   role: 'Owner' | 'Administrator' | 'Member';
 }
 
+export interface DeletedHouseholdSummary {
+  id: string;
+  name: string;
+  deletedAtUtc: string;
+  restoreUntilUtc: string;
+}
+
 @Injectable({
   providedIn: 'root'
 })
@@ -48,6 +55,32 @@ export class HouseholdService {
         this.http.patch<HouseholdSummary>(
           `/api/households/${encodeURIComponent(id)}`,
           { name }
+        )
+      )
+    );
+  }
+
+  getDeletedHouseholds(): Observable<DeletedHouseholdSummary[]> {
+    return this.http.get<DeletedHouseholdSummary[]>('/api/households/deleted');
+  }
+
+  deleteHousehold(id: string, confirmationName: string): Observable<void> {
+    return this.auth.refreshCsrfToken().pipe(
+      switchMap(() =>
+        this.http.post<void>(
+          `/api/households/${encodeURIComponent(id)}/delete`,
+          { confirmationName }
+        )
+      )
+    );
+  }
+
+  restoreHousehold(id: string): Observable<HouseholdSummary> {
+    return this.auth.refreshCsrfToken().pipe(
+      switchMap(() =>
+        this.http.post<HouseholdSummary>(
+          `/api/households/${encodeURIComponent(id)}/restore`,
+          {}
         )
       )
     );

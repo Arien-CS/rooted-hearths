@@ -9,6 +9,10 @@ public class Household
     public DateTimeOffset CreatedAtUtc { get; set; }
         = DateTimeOffset.UtcNow;
 
+    public DateTimeOffset? DeletedAtUtc { get; set; }
+
+    public Guid? DeletedByUserId { get; set; }
+
     public ICollection<HouseholdMembership> Memberships
         { get; set; } = new List<HouseholdMembership>();
 }
