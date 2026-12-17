@@ -583,4 +583,201 @@ public class AuthenticationIntegrationTests
             await DeleteTestUserAsync(factory, secondEmail);
         }
     }
+
+
+    [Fact]
+    public async Task Households_RenamingEnforcesPermissions()
+    {
+        using var baseFactory =
+            new WebApplicationFactory<Program>();
+
+        using var factory = CreateFactory(baseFactory);
+
+        using var ownerClient = factory.CreateClient(
+            new WebApplicationFactoryClientOptions
+            {
+                AllowAutoRedirect = false,
+                HandleCookies = true
+            });
+
+        using var otherClient = factory.CreateClient(
+            new WebApplicationFactoryClientOptions
+            {
+                AllowAutoRedirect = false,
+                HandleCookies = true
+            });
+
+        var ownerEmail = await CreateTestUserAsync(factory);
+        var otherEmail = await CreateTestUserAsync(factory);
+
+        try
+        {
+            var ownerLogin = await LoginAsync(
+                ownerClient,
+                ownerEmail,
+                TestPassword,
+                await GetCsrfTokenAsync(ownerClient));
+
+            var otherLogin = await LoginAsync(
+                otherClient,
+                otherEmail,
+                TestPassword,
+                await GetCsrfTokenAsync(otherClient));
+
+            Assert.Equal(
+                HttpStatusCode.NoContent,
+                ownerLogin.StatusCode);
+
+            Assert.Equal(
+                HttpStatusCode.NoContent,
+                otherLogin.StatusCode);
+
+            var ownerToken = await GetCsrfTokenAsync(ownerClient);
+            var otherToken = await GetCsrfTokenAsync(otherClient);
+
+            async Task<HouseholdSummary> CreateHouseholdAsync(
+                string name)
+            {
+                using var request = new HttpRequestMessage(
+                    HttpMethod.Post,
+                    "/api/households");
+
+                request.Headers.Add("X-XSRF-TOKEN", ownerToken);
+                request.Content = JsonContent.Create(new { Name = name });
+
+                using var response =
+                    await ownerClient.SendAsync(request);
+
+                Assert.Equal(
+                    HttpStatusCode.Created,
+                    response.StatusCode);
+
+                var household = await response.Content
+                    .ReadFromJsonAsync<HouseholdSummary>();
+
+                Assert.NotNull(household);
+
+                return household!;
+            }
+
+            var household =
+                await CreateHouseholdAsync("Original Household");
+
+            await CreateHouseholdAsync("Existing Household");
+
+            async Task<HttpStatusCode> RenameAsync(
+                HttpClient client,
+                string? token,
+                string name)
+            {
+                using var request = new HttpRequestMessage(
+                    HttpMethod.Patch,
+                    $"/api/households/{household.Id}");
+
+                if (token is not null)
+                {
+                    request.Headers.Add("X-XSRF-TOKEN", token);
+                }
+
+                request.Content = JsonContent.Create(new { Name = name });
+
+                using var response = await client.SendAsync(request);
+
+                return response.StatusCode;
+            }
+
+            // Owner cannot rename without CSRF protection.
+            Assert.Equal(
+                HttpStatusCode.BadRequest,
+                await RenameAsync(
+                    ownerClient, null, "Unsafe Rename"));
+
+            // Empty household names are rejected.
+            Assert.Equal(
+                HttpStatusCode.BadRequest,
+                await RenameAsync(
+                    ownerClient, ownerToken, " "));
+
+            // Unrelated users cannot rename the household.
+            Assert.Equal(
+                HttpStatusCode.NotFound,
+                await RenameAsync(
+                    otherClient, otherToken, "Unauthorized Rename"));
+
+            // Owner cannot rename to an existing household name.
+            Assert.Equal(
+                HttpStatusCode.Conflict,
+                await RenameAsync(
+                    ownerClient, ownerToken, "existing household"));
+
+            // Owner can rename successfully.
+            Assert.Equal(
+                HttpStatusCode.OK,
+                await RenameAsync(
+                    ownerClient, ownerToken, "Renamed Household"));
+
+            // Create a regular member as a test fixture.
+            await using var scope =
+                factory.Services.CreateAsyncScope();
+
+            var database = scope.ServiceProvider
+                .GetRequiredService<RootedHearthsDbContext>();
+
+            var otherUser = await database.Users
+                .SingleAsync(user => user.Email == otherEmail);
+
+            var membership = new HouseholdMembership
+            {
+                HouseholdId = household.Id,
+                UserId = otherUser.Id,
+                Role = HouseholdRole.Member,
+                Status = MembershipStatus.Active
+            };
+
+            database.HouseholdMemberships.Add(membership);
+
+            await database.SaveChangesAsync();
+
+            // Regular member cannot rename the household.
+            Assert.Equal(
+                HttpStatusCode.Forbidden,
+                await RenameAsync(
+                    otherClient, otherToken, "Member Rename"));
+
+            // Administrator can rename the household.
+            membership.Role = HouseholdRole.Administrator;
+
+            await database.SaveChangesAsync();
+
+            Assert.Equal(
+                HttpStatusCode.OK,
+                await RenameAsync(
+                    otherClient, otherToken, "Administrator Rename"));
+
+            // Revoked administrator cannot rename the household.
+            membership.Status = MembershipStatus.Revoked;
+
+            await database.SaveChangesAsync();
+
+            Assert.Equal(
+                HttpStatusCode.NotFound,
+                await RenameAsync(
+                    otherClient, otherToken, "Revoked Rename"));
+
+            // Confirm that the authorized rename persisted.
+            var updated = await ownerClient
+                .GetFromJsonAsync<HouseholdSummary>(
+                    $"/api/households/{household.Id}");
+
+            Assert.NotNull(updated);
+            Assert.Equal("Administrator Rename", updated!.Name);
+            Assert.Equal("Owner", updated.Role);
+        }
+        finally
+        {
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, otherEmail);
+        }
+    }
 }

@@ -101,6 +101,67 @@ public static class HouseholdEndpoints
                 $"/api/households/{household.Id}",
                 household);
         });
+        // Rename a household.
+    households.MapPatch("/{id:guid}", async (
+        Guid id,
+        RenameHouseholdRequest request,
+        HttpContext context,
+        IAntiforgery antiforgery,
+        HouseholdService service,
+        CancellationToken cancellationToken) =>
+    {
+        context.Response.Headers.CacheControl = "no-store";
+
+        if (!TryGetUserId(context, out var userId))
+        {
+            return Results.Unauthorized();
+        }
+
+        try
+        {
+            await antiforgery.ValidateRequestAsync(context);
+        }
+        catch (AntiforgeryValidationException)
+        {
+            return Results.BadRequest(
+                "Invalid security token.");
+        }
+
+        if (id == Guid.Empty
+            || string.IsNullOrWhiteSpace(request.Name)
+            || request.Name.Trim().Length > 120)
+        {
+            return Results.BadRequest(
+                "Invalid household information.");
+        }
+
+        var result = await service.RenameAsync(
+            userId,
+            id,
+            request.Name,
+            cancellationToken);
+
+        return result.Status switch
+        {
+            HouseholdRenameStatus.Success =>
+                Results.Ok(result.Household),
+
+            HouseholdRenameStatus.NotFound =>
+                Results.NotFound(),
+
+            HouseholdRenameStatus.Forbidden =>
+                Results.StatusCode(StatusCodes.Status403Forbidden),
+
+            HouseholdRenameStatus.DuplicateName =>
+                Results.Conflict(new
+                {
+                    Message = "You already belong to a household with this name."
+                }),
+
+            _ => Results.StatusCode(
+                StatusCodes.Status500InternalServerError)
+        };
+    });
     }
 
     private static bool TryGetUserId(
@@ -115,4 +176,6 @@ public static class HouseholdEndpoints
     }
 
     public record CreateHouseholdRequest(string? Name);
+
+public record RenameHouseholdRequest(string? Name);
 }

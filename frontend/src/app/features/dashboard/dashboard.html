@@ -4,6 +4,7 @@
     <h2>Your households</h2>
 
     <button
+      type="button"
       class="secondary-button"
       (click)="logout()"
       [disabled]="signingOut()">
@@ -19,6 +20,7 @@
 
     @for (household of households(); track household.id) {
       <button
+        type="button"
         class="household-option"
         [class.selected]="selectedId() === household.id"
         [attr.aria-pressed]="selectedId() === household.id"
@@ -34,13 +36,57 @@
 
     @if (selectedHousehold(); as household) {
       <div class="selected-household">
+
         <h3>{{ household.name }}</h3>
+
         <p>Current household · {{ household.role }}</p>
+
+        @if (canRename()) {
+          <form
+            class="rename-form"
+            (submit)="$event.preventDefault(); renameHousehold()">
+
+            <label for="rename-household">
+              Household name
+            </label>
+
+            <input
+              id="rename-household"
+              type="text"
+              [formControl]="renameName"
+              maxlength="120"
+              [readonly]="renaming()"
+              required
+            />
+
+            <button
+              type="submit"
+              class="secondary-button"
+              [disabled]="
+                renaming()
+                || renameName.invalid
+                || renameName.value.trim() === household.name
+              ">
+
+              {{ renaming() ? 'Saving...' : 'Rename household' }}
+
+            </button>
+
+          </form>
+        }
+
       </div>
     }
   }
 
-<form (submit)="$event.preventDefault(); createHousehold()">
+  @if (error()) {
+    <p class="field-error" role="alert">
+      {{ error() }}
+    </p>
+  }
+
+  <form (submit)="$event.preventDefault(); createHousehold()">
+
     <h3>Create a household</h3>
 
     <label for="household-name">
@@ -58,12 +104,6 @@
     @if (name.touched && name.invalid) {
       <p class="field-error">
         Enter a household name.
-      </p>
-    }
-
-    @if (error()) {
-      <p class="field-error" role="alert">
-        {{ error() }}
       </p>
     }
 

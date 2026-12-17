@@ -33,10 +33,12 @@ export class Dashboard {
   private readonly householdService = inject(HouseholdService);
   private readonly router = inject(Router);
 
+  // Household state
   protected readonly households =
     signal<HouseholdSummary[]>([]);
 
-  protected readonly selectedId = signal<string | null>(null);
+  protected readonly selectedId =
+    signal<string | null>(null);
 
   protected readonly selectedHousehold = computed(() =>
     this.households().find(
@@ -44,12 +46,31 @@ export class Dashboard {
     )
   );
 
+  // Household permissions
+  protected readonly canRename = computed(() => {
+    const role = this.selectedHousehold()?.role;
+
+    return role === 'Owner' || role === 'Administrator';
+  });
+
+  // Loading and error states
   protected readonly loading = signal(false);
   protected readonly creating = signal(false);
+  protected readonly renaming = signal(false);
   protected readonly signingOut = signal(false);
   protected readonly error = signal('');
 
+  // Create household form
   protected readonly name = new FormControl('', {
+    nonNullable: true,
+    validators: [
+      Validators.required,
+      Validators.maxLength(120)
+    ]
+  });
+
+  // Rename household form
+  protected readonly renameName = new FormControl('', {
     nonNullable: true,
     validators: [
       Validators.required,
@@ -61,6 +82,7 @@ export class Dashboard {
     this.loadHouseholds();
   }
 
+  // Retrieve accessible households
   protected loadHouseholds(): void {
     this.loading.set(true);
     this.error.set('');
@@ -74,7 +96,12 @@ export class Dashboard {
         if (!households.some(
           household => household.id === this.selectedId()
         )) {
-          this.selectedId.set(households[0]?.id ?? null);
+          if (households.length > 0) {
+            this.selectHousehold(households[0].id);
+          } else {
+            this.selectedId.set(null);
+            this.renameName.reset();
+          }
         }
       },
 
@@ -82,6 +109,7 @@ export class Dashboard {
     });
   }
 
+  // Create a household
   protected createHousehold(): void {
     const name = this.name.value.trim();
 
@@ -102,7 +130,7 @@ export class Dashboard {
           household
         ]);
 
-        this.selectedId.set(household.id);
+        this.selectHousehold(household.id);
         this.name.reset();
       },
 
@@ -110,10 +138,59 @@ export class Dashboard {
     });
   }
 
-  protected selectHousehold(id: string): void {
-    this.selectedId.set(id);
+  // Rename the selected household
+  protected renameHousehold(): void {
+    const household = this.selectedHousehold();
+    const name = this.renameName.value.trim();
+
+    if (!household
+        || !this.canRename()
+        || !name
+        || this.renameName.invalid
+        || this.renaming()) {
+      this.renameName.markAsTouched();
+      return;
+    }
+
+    if (name === household.name) {
+      return;
+    }
+
+    this.renaming.set(true);
+    this.error.set('');
+
+    this.householdService.renameHousehold(
+      household.id,
+      name
+    ).pipe(
+      finalize(() => this.renaming.set(false))
+    ).subscribe({
+      next: updated => {
+        this.households.update(current =>
+          current.map(item =>
+            item.id === updated.id ? updated : item
+          )
+        );
+
+        if (this.selectedId() === updated.id) {
+          this.renameName.reset(updated.name);
+        }
+      },
+
+      error: error => this.handleError(error)
+    });
   }
 
+  // Switch the selected household
+  protected selectHousehold(id: string): void {
+    this.selectedId.set(id);
+
+    this.renameName.reset(
+      this.selectedHousehold()?.name ?? ''
+    );
+  }
+
+  // Sign out the current user
   protected logout(): void {
     this.signingOut.set(true);
 
@@ -128,22 +205,29 @@ export class Dashboard {
     });
   }
 
+  // Handle API errors
   private handleError(error: HttpErrorResponse): void {
-  if (error.status === 401) {
-    void this.router.navigateByUrl('/login');
-    return;
-  }
+    if (error.status === 401) {
+      void this.router.navigateByUrl('/login');
+      return;
+    }
 
-  if (error.status === 409) {
+    if (error.status === 403) {
+      this.error.set(
+        'You do not have permission to perform this action.'
+      );
+      return;
+    }
+
+    if (error.status === 409) {
+      this.error.set(
+        'You already belong to a household with this name.'
+      );
+      return;
+    }
+
     this.error.set(
-      'You already belong to a household with this name.'
+      'Unable to complete the request. Please try again.'
     );
-
-    return;
   }
-
-  this.error.set(
-    'Unable to complete the request. Please try again.'
-  );
-}
 }

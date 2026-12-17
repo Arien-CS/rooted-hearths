@@ -38,4 +38,18 @@ export class HouseholdService {
       )
     );
   }
+
+  renameHousehold(
+    id: string,
+    name: string
+  ): Observable<HouseholdSummary> {
+    return this.auth.refreshCsrfToken().pipe(
+      switchMap(() =>
+        this.http.patch<HouseholdSummary>(
+          `/api/households/${encodeURIComponent(id)}`,
+          { name }
+        )
+      )
+    );
+  }
 }

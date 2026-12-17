@@ -99,4 +99,34 @@ describe('HouseholdService', () => {
 
     expect(rejected).toBe(true);
   });
+
+  it('should obtain a CSRF token before renaming a household', () => {
+    const updated = {
+      ...household,
+      name: 'Renamed Household'
+    };
+
+    const url = `/api/households/${household.id}`;
+
+    service.renameHousehold(
+      household.id,
+      updated.name
+    ).subscribe(response => {
+      expect(response).toEqual(updated);
+    });
+
+    httpMock.expectNone(url);
+
+    httpMock.expectOne('/api/auth/csrf').flush(null);
+
+    const request = httpMock.expectOne(url);
+
+    expect(request.request.method).toBe('PATCH');
+
+    expect(request.request.body).toEqual({
+      name: updated.name
+    });
+
+    request.flush(updated);
+  });
 });
