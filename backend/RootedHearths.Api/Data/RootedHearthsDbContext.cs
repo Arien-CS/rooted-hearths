@@ -20,6 +20,9 @@ public class RootedHearthsDbContext
     public DbSet<HouseholdMembership> HouseholdMemberships
         => Set<HouseholdMembership>();
 
+    public DbSet<HouseholdInvitation> HouseholdInvitations
+        => Set<HouseholdInvitation>();
+
     protected override void OnModelCreating(
         ModelBuilder builder)
     {
@@ -110,6 +113,131 @@ public class RootedHearthsDbContext
             entity.HasOne(membership => membership.User)
                 .WithMany()
                 .HasForeignKey(membership => membership.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<HouseholdInvitation>(entity =>
+        {
+            entity.ToTable("household_invitations", table =>
+            {
+                table.HasCheckConstraint(
+                    "ck_invitation_contact",
+                    """
+                    (normalized_email IS NOT NULL OR phone_number IS NOT NULL)
+                    AND (normalized_email IS NULL OR normalized_email ~ '[^[:space:]]')
+                    """);
+
+                table.HasCheckConstraint(
+                    "ck_invitation_phone",
+                    "phone_number IS NULL OR phone_number ~ '^[+][1-9][0-9]{1,14}$'");
+
+                table.HasCheckConstraint(
+                    "ck_invitation_token_hash",
+                    "token_hash ~ '^[0-9A-F]{64}$'");
+
+                table.HasCheckConstraint(
+                    "ck_invitation_expiry_window",
+                    """
+                    expires_at_utc >= created_at_utc + INTERVAL '1 hour'
+                    AND expires_at_utc <= created_at_utc + INTERVAL '168 hours'
+                    """);
+
+                table.HasCheckConstraint(
+                    "ck_invitation_accepted_fields",
+                    """
+                    (accepted_at_utc IS NULL AND accepted_by_user_id IS NULL)
+                    OR (accepted_at_utc IS NOT NULL AND accepted_by_user_id IS NOT NULL)
+                    """);
+
+                table.HasCheckConstraint(
+                    "ck_invitation_revoked_fields",
+                    """
+                    (revoked_at_utc IS NULL AND revoked_by_user_id IS NULL)
+                    OR (revoked_at_utc IS NOT NULL AND revoked_by_user_id IS NOT NULL)
+                    """);
+
+                table.HasCheckConstraint(
+                    "ck_invitation_exclusive_state",
+                    "accepted_at_utc IS NULL OR revoked_at_utc IS NULL");
+
+                table.HasCheckConstraint(
+                    "ck_invitation_acceptance_time",
+                    """
+                    accepted_at_utc IS NULL
+                    OR (accepted_at_utc >= created_at_utc AND accepted_at_utc < expires_at_utc)
+                    """);
+
+                table.HasCheckConstraint(
+                    "ck_invitation_revocation_time",
+                    "revoked_at_utc IS NULL OR revoked_at_utc >= created_at_utc");
+            });
+
+            entity.HasKey(invitation => invitation.Id);
+
+            entity.Property(invitation => invitation.Id)
+                .HasColumnName("id");
+
+            entity.Property(invitation => invitation.HouseholdId)
+                .HasColumnName("household_id");
+
+            entity.Property(invitation => invitation.CreatedByUserId)
+                .HasColumnName("created_by_user_id");
+
+            entity.Property(invitation => invitation.NormalizedEmail)
+                .HasColumnName("normalized_email")
+                .HasMaxLength(256);
+
+            entity.Property(invitation => invitation.PhoneNumber)
+                .HasColumnName("phone_number")
+                .HasMaxLength(16);
+
+            entity.Property(invitation => invitation.TokenHash)
+                .HasColumnName("token_hash")
+                .IsRequired()
+                .HasMaxLength(64);
+
+            entity.Property(invitation => invitation.CreatedAtUtc)
+                .HasColumnName("created_at_utc");
+
+            entity.Property(invitation => invitation.ExpiresAtUtc)
+                .HasColumnName("expires_at_utc");
+
+            entity.Property(invitation => invitation.AcceptedAtUtc)
+                .HasColumnName("accepted_at_utc");
+
+            entity.Property(invitation => invitation.AcceptedByUserId)
+                .HasColumnName("accepted_by_user_id");
+
+            entity.Property(invitation => invitation.RevokedAtUtc)
+                .HasColumnName("revoked_at_utc");
+
+            entity.Property(invitation => invitation.RevokedByUserId)
+                .HasColumnName("revoked_by_user_id");
+
+            entity.HasIndex(invitation => invitation.TokenHash)
+                .IsUnique();
+
+            entity.HasOne(invitation => invitation.Household)
+                .WithMany()
+                .HasForeignKey(invitation => invitation.HouseholdId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(invitation => invitation.CreatedByUserId)
+                .IsRequired()
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(invitation => invitation.AcceptedByUserId)
+                .IsRequired(false)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(invitation => invitation.RevokedByUserId)
+                .IsRequired(false)
                 .OnDelete(DeleteBehavior.Restrict);
         });
     }

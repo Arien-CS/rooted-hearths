@@ -185,6 +185,96 @@ namespace RootedHearths.Api.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("RootedHearths.Api.Households.HouseholdInvitation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset?>("AcceptedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("accepted_at_utc");
+
+                    b.Property<Guid?>("AcceptedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("accepted_by_user_id");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<Guid>("CreatedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by_user_id");
+
+                    b.Property<DateTimeOffset>("ExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at_utc");
+
+                    b.Property<Guid>("HouseholdId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("household_id");
+
+                    b.Property<string>("NormalizedEmail")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("normalized_email");
+
+                    b.Property<string>("PhoneNumber")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("phone_number");
+
+                    b.Property<DateTimeOffset?>("RevokedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("revoked_at_utc");
+
+                    b.Property<Guid?>("RevokedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("revoked_by_user_id");
+
+                    b.Property<string>("TokenHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("token_hash");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AcceptedByUserId");
+
+                    b.HasIndex("CreatedByUserId");
+
+                    b.HasIndex("HouseholdId");
+
+                    b.HasIndex("RevokedByUserId");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique();
+
+                    b.ToTable("household_invitations", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_invitation_acceptance_time", "accepted_at_utc IS NULL\r\nOR (accepted_at_utc >= created_at_utc AND accepted_at_utc < expires_at_utc)");
+
+                            t.HasCheckConstraint("ck_invitation_accepted_fields", "(accepted_at_utc IS NULL AND accepted_by_user_id IS NULL)\r\nOR (accepted_at_utc IS NOT NULL AND accepted_by_user_id IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_invitation_contact", "(normalized_email IS NOT NULL OR phone_number IS NOT NULL)\r\nAND (normalized_email IS NULL OR normalized_email ~ '[^[:space:]]')");
+
+                            t.HasCheckConstraint("ck_invitation_exclusive_state", "accepted_at_utc IS NULL OR revoked_at_utc IS NULL");
+
+                            t.HasCheckConstraint("ck_invitation_expiry_window", "expires_at_utc >= created_at_utc + INTERVAL '1 hour'\r\nAND expires_at_utc <= created_at_utc + INTERVAL '168 hours'");
+
+                            t.HasCheckConstraint("ck_invitation_phone", "phone_number IS NULL OR phone_number ~ '^[+][1-9][0-9]{1,14}$'");
+
+                            t.HasCheckConstraint("ck_invitation_revocation_time", "revoked_at_utc IS NULL OR revoked_at_utc >= created_at_utc");
+
+                            t.HasCheckConstraint("ck_invitation_revoked_fields", "(revoked_at_utc IS NULL AND revoked_by_user_id IS NULL)\r\nOR (revoked_at_utc IS NOT NULL AND revoked_by_user_id IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_invitation_token_hash", "token_hash ~ '^[0-9A-F]{64}$'");
+                        });
+                });
+
             modelBuilder.Entity("RootedHearths.Api.Households.HouseholdMembership", b =>
                 {
                     b.Property<Guid>("HouseholdId")
@@ -345,6 +435,33 @@ namespace RootedHearths.Api.Data.Migrations
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("RootedHearths.Api.Households.HouseholdInvitation", b =>
+                {
+                    b.HasOne("RootedHearths.Api.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("AcceptedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("RootedHearths.Api.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RootedHearths.Api.Households.Household", "Household")
+                        .WithMany()
+                        .HasForeignKey("HouseholdId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RootedHearths.Api.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("RevokedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Household");
                 });
 
             modelBuilder.Entity("RootedHearths.Api.Households.HouseholdMembership", b =>

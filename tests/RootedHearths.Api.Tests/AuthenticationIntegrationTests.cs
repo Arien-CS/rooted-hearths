@@ -1,5 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
@@ -453,6 +456,10 @@ public class AuthenticationIntegrationTests
                 && membership.Role == HouseholdRole.Owner)
             .Select(membership => membership.HouseholdId)
             .ToListAsync();
+
+        await database.HouseholdInvitations
+            .Where(invitation => householdIds.Contains(invitation.HouseholdId))
+            .ExecuteDeleteAsync();
 
         await database.HouseholdMemberships
             .Where(membership =>
@@ -1130,6 +1137,418 @@ public class AuthenticationIntegrationTests
             await DeleteTestHouseholdsAsync(factory, ownerEmail);
             await DeleteTestUserAsync(factory, ownerEmail);
             await DeleteTestUserAsync(factory, otherEmail);
+        }
+    }
+
+    private sealed record InvitationApiSummary(
+        Guid Id, string? Email, string? PhoneNumber,
+        DateTimeOffset CreatedAtUtc, DateTimeOffset ExpiresAtUtc,
+        string Status);
+
+    private sealed record CreatedInvitationApiResponse(
+        InvitationApiSummary Invitation, string Token);
+
+    private static async Task<string> LoginForInvitationAsync(
+        HttpClient client, string email)
+    {
+        using var response = await LoginAsync(
+            client, email, TestPassword, await GetCsrfTokenAsync(client));
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        return await GetCsrfTokenAsync(client);
+    }
+
+    private static async Task<HttpResponseMessage> SendApiRequestAsync(
+        HttpClient client, HttpMethod method, string path,
+        string? csrfToken = null, object? body = null)
+    {
+        using var request = new HttpRequestMessage(method, path);
+        if (csrfToken is not null)
+        {
+            request.Headers.Add("X-XSRF-TOKEN", csrfToken);
+        }
+        if (body is not null)
+        {
+            request.Content = JsonContent.Create(body);
+        }
+
+        return await client.SendAsync(request);
+    }
+
+    private static async Task<HouseholdSummary> CreateInvitationTestHouseholdAsync(
+        HttpClient client, string csrfToken, string name)
+    {
+        using var response = await SendApiRequestAsync(
+            client, HttpMethod.Post, "/api/households",
+            csrfToken, new { Name = name });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+
+        var household = await response.Content.ReadFromJsonAsync<HouseholdSummary>();
+        Assert.NotNull(household);
+        return household!;
+    }
+
+    private static async Task<CreatedInvitationApiResponse> CreateInvitationAsync(
+        HttpClient client, string csrfToken, string path, object body)
+    {
+        using var response = await SendApiRequestAsync(
+            client, HttpMethod.Post, path, csrfToken, body);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore == true);
+        var result = await response.Content
+            .ReadFromJsonAsync<CreatedInvitationApiResponse>();
+        Assert.NotNull(result);
+        Assert.NotNull(result!.Invitation);
+        Assert.Matches("^[A-Za-z0-9_-]{43}$", result.Token);
+        Assert.Equal(32, Convert.FromBase64String(
+            result.Token.Replace('-', '+').Replace('_', '/') + "=").Length);
+        return result;
+    }
+
+    private static async Task<InvitationApiSummary[]> ListInvitationsAsync(
+        HttpClient client, string path)
+    {
+        using var response = await client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore == true);
+        var invitations = await response.Content.ReadFromJsonAsync<InvitationApiSummary[]>();
+        Assert.NotNull(invitations);
+        return invitations!;
+    }
+
+    private static string HashInvitationToken(string token) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
+
+    [Fact]
+    public async Task HouseholdInvitations_CreateListAndRevokeWithoutExposingStoredSecrets()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        using var ownerClient = factory.CreateClient(
+            new WebApplicationFactoryClientOptions
+            {
+                AllowAutoRedirect = false,
+                HandleCookies = true
+            });
+        var ownerEmail = await CreateTestUserAsync(factory);
+
+        try
+        {
+            var token = await LoginForInvitationAsync(ownerClient, ownerEmail);
+            var household = await CreateInvitationTestHouseholdAsync(
+                ownerClient, token, "Invitation Test Household");
+            var otherHousehold = await CreateInvitationTestHouseholdAsync(
+                ownerClient, token, "Separate Invitation Test Household");
+            var path = $"/api/households/{household.Id}/invitations";
+            var otherPath = $"/api/households/{otherHousehold.Id}/invitations";
+
+            var email = await CreateInvitationAsync(ownerClient, token,
+                path, new { Email = "Mixed.Case@Example.Test" });
+            var phone = await CreateInvitationAsync(ownerClient, token,
+                path, new { PhoneNumber = "+15551234567", LifetimeHours = 1 });
+            var both = await CreateInvitationAsync(ownerClient, token,
+                path, new
+                {
+                    Email = "both@example.test",
+                    PhoneNumber = "+15551234568",
+                    LifetimeHours = 168
+                });
+
+            Assert.Equal("MIXED.CASE@EXAMPLE.TEST",
+                email.Invitation.Email?.ToUpperInvariant());
+            Assert.Null(email.Invitation.PhoneNumber);
+            Assert.Null(phone.Invitation.Email);
+            Assert.Equal("+15551234567", phone.Invitation.PhoneNumber);
+            Assert.Equal("BOTH@EXAMPLE.TEST", both.Invitation.Email?.ToUpperInvariant());
+            Assert.Equal("+15551234568", both.Invitation.PhoneNumber);
+            Assert.Equal(TimeSpan.FromHours(48),
+                email.Invitation.ExpiresAtUtc - email.Invitation.CreatedAtUtc);
+            Assert.Equal(TimeSpan.FromHours(1),
+                phone.Invitation.ExpiresAtUtc - phone.Invitation.CreatedAtUtc);
+            Assert.Equal(TimeSpan.FromHours(168),
+                both.Invitation.ExpiresAtUtc - both.Invitation.CreatedAtUtc);
+
+            var created = new[] { email, phone, both };
+            Assert.Equal(created.Length, created.Select(item => item.Token).Distinct().Count());
+            Assert.All(created, item => Assert.Equal("Pending", item.Invitation.Status));
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var owner = await database.Users.SingleAsync(user => user.Email == ownerEmail);
+            var stored = await database.HouseholdInvitations.AsNoTracking()
+                .Where(item => item.HouseholdId == household.Id)
+                .ToListAsync();
+
+            Assert.Equal(created.Length, stored.Count);
+            foreach (var item in created)
+            {
+                var record = Assert.Single(stored, row => row.Id == item.Invitation.Id);
+                Assert.Equal(HashInvitationToken(item.Token), record.TokenHash);
+                Assert.NotEqual(item.Token, record.TokenHash);
+                Assert.Equal(owner.Id, record.CreatedByUserId);
+                Assert.Equal(item.Invitation.Email?.ToUpperInvariant(), record.NormalizedEmail);
+                Assert.Equal(item.Invitation.PhoneNumber, record.PhoneNumber);
+            }
+
+            using var list = await ownerClient.GetAsync(path);
+            Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+            Assert.True(list.Headers.CacheControl?.NoStore == true);
+            var listed = await list.Content.ReadFromJsonAsync<InvitationApiSummary[]>();
+            Assert.NotNull(listed);
+            Assert.Equal(created.Length, listed!.Length);
+            Assert.All(listed, item => Assert.Equal("Pending", item.Status));
+            Assert.All(created, item =>
+                Assert.Contains(listed, row => row.Id == item.Invitation.Id));
+
+            var listJson = await list.Content.ReadAsStringAsync();
+            using var document = JsonDocument.Parse(listJson);
+            foreach (var item in document.RootElement.EnumerateArray())
+            {
+                Assert.DoesNotContain(item.EnumerateObject(), property =>
+                    property.Name.Contains("token", StringComparison.OrdinalIgnoreCase)
+                    || property.Name.Contains("hash", StringComparison.OrdinalIgnoreCase));
+            }
+            foreach (var item in created)
+            {
+                Assert.DoesNotContain(item.Token, listJson);
+                Assert.DoesNotContain(HashInvitationToken(item.Token), listJson);
+            }
+
+            Assert.Empty(await ListInvitationsAsync(ownerClient, otherPath));
+            var revokePath = $"{path}/{email.Invitation.Id}/revoke";
+
+            using var crossHouseholdRevoke = await SendApiRequestAsync(
+                ownerClient, HttpMethod.Post,
+                $"{otherPath}/{email.Invitation.Id}/revoke", token);
+            Assert.Equal(HttpStatusCode.NotFound, crossHouseholdRevoke.StatusCode);
+
+            using var missingRevoke = await SendApiRequestAsync(
+                ownerClient, HttpMethod.Post, $"{path}/{Guid.NewGuid()}/revoke", token);
+            Assert.Equal(HttpStatusCode.NotFound, missingRevoke.StatusCode);
+
+            using var unsafeRevoke = await SendApiRequestAsync(
+                ownerClient, HttpMethod.Post, revokePath);
+            Assert.Equal(HttpStatusCode.BadRequest, unsafeRevoke.StatusCode);
+
+            using var revoked = await SendApiRequestAsync(
+                ownerClient, HttpMethod.Post, revokePath, token);
+            Assert.Equal(HttpStatusCode.NoContent, revoked.StatusCode);
+            using var repeat = await SendApiRequestAsync(
+                ownerClient, HttpMethod.Post, revokePath, token);
+            Assert.Equal(HttpStatusCode.Conflict, repeat.StatusCode);
+
+            var revokedRecord = await database.HouseholdInvitations.AsNoTracking()
+                .SingleAsync(item => item.Id == email.Invitation.Id);
+            Assert.NotNull(revokedRecord.RevokedAtUtc);
+            Assert.Equal<Guid?>(owner.Id, revokedRecord.RevokedByUserId);
+            Assert.Equal(HashInvitationToken(email.Token), revokedRecord.TokenHash);
+
+            // Move the second invitation outside its valid lifetime while preserving
+            // the invariant that its expiration is one hour after creation.
+            var expiredCreatedAt = DateTimeOffset.UtcNow.AddHours(-3);
+            await database.HouseholdInvitations
+                .Where(item => item.Id == phone.Invitation.Id)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(item => item.CreatedAtUtc, expiredCreatedAt)
+                    .SetProperty(item => item.ExpiresAtUtc, expiredCreatedAt.AddHours(1)));
+
+            // Acceptance is not an API operation yet; seed a valid accepted record.
+            await database.HouseholdInvitations
+                .Where(item => item.Id == both.Invitation.Id)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(item => item.AcceptedAtUtc,
+                        item => (DateTimeOffset?)item.CreatedAtUtc)
+                    .SetProperty(item => item.AcceptedByUserId, (Guid?)owner.Id));
+
+            var terminal = await ListInvitationsAsync(ownerClient, path);
+            Assert.Equal("Revoked", Assert.Single(terminal,
+                item => item.Id == email.Invitation.Id).Status);
+            Assert.Equal("Expired", Assert.Single(terminal,
+                item => item.Id == phone.Invitation.Id).Status);
+            Assert.Equal("Accepted", Assert.Single(terminal,
+                item => item.Id == both.Invitation.Id).Status);
+
+            using var expiredRevoke = await SendApiRequestAsync(
+                ownerClient, HttpMethod.Post, $"{path}/{phone.Invitation.Id}/revoke", token);
+            using var acceptedRevoke = await SendApiRequestAsync(
+                ownerClient, HttpMethod.Post, $"{path}/{both.Invitation.Id}/revoke", token);
+            Assert.Equal(HttpStatusCode.Conflict, expiredRevoke.StatusCode);
+            Assert.Equal(HttpStatusCode.Conflict, acceptedRevoke.StatusCode);
+        }
+        finally
+        {
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, ownerEmail);
+        }
+    }
+
+    [Fact]
+    public async Task HouseholdInvitations_EnforceActiveOwnerOrAdministratorAccess()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        using var ownerClient = factory.CreateClient(
+            new WebApplicationFactoryClientOptions
+            {
+                AllowAutoRedirect = false,
+                HandleCookies = true
+            });
+        using var otherClient = factory.CreateClient(
+            new WebApplicationFactoryClientOptions
+            {
+                AllowAutoRedirect = false,
+                HandleCookies = true
+            });
+        var ownerEmail = await CreateTestUserAsync(factory);
+        var otherEmail = await CreateTestUserAsync(factory);
+
+        try
+        {
+            var ownerToken = await LoginForInvitationAsync(ownerClient, ownerEmail);
+            var otherToken = await LoginForInvitationAsync(otherClient, otherEmail);
+            var household = await CreateInvitationTestHouseholdAsync(
+                ownerClient, ownerToken, "Invitation Permissions Test Household");
+            var path = $"/api/households/{household.Id}/invitations";
+
+            var invitation = await CreateInvitationAsync(ownerClient, ownerToken,
+                path, new { Email = "recipient@example.test" });
+
+            async Task AssertAccessDeniedAsync(
+                HttpClient client, string csrf, string invitationPath,
+                Guid invitationId, HttpStatusCode expected)
+            {
+                using var list = await client.GetAsync(invitationPath);
+                using var create = await SendApiRequestAsync(
+                    client, HttpMethod.Post, invitationPath, csrf,
+                    new { Email = "denied@example.test" });
+                using var revoke = await SendApiRequestAsync(
+                    client, HttpMethod.Post,
+                    $"{invitationPath}/{invitationId}/revoke", csrf);
+
+                Assert.Equal(expected, list.StatusCode);
+                Assert.Equal(expected, create.StatusCode);
+                Assert.Equal(expected, revoke.StatusCode);
+            }
+
+            await AssertAccessDeniedAsync(ownerClient, ownerToken,
+                $"/api/households/{Guid.NewGuid()}/invitations",
+                invitation.Invitation.Id, HttpStatusCode.NotFound);
+            await AssertAccessDeniedAsync(otherClient, otherToken, path,
+                invitation.Invitation.Id, HttpStatusCode.NotFound);
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var otherUser = await database.Users.SingleAsync(user => user.Email == otherEmail);
+            var membership = new HouseholdMembership
+            {
+                HouseholdId = household.Id,
+                UserId = otherUser.Id,
+                Role = HouseholdRole.Member,
+                Status = MembershipStatus.Active
+            };
+            database.HouseholdMemberships.Add(membership);
+            await database.SaveChangesAsync();
+
+            await AssertAccessDeniedAsync(otherClient, otherToken, path,
+                invitation.Invitation.Id, HttpStatusCode.Forbidden);
+
+            membership.Role = HouseholdRole.Administrator;
+            await database.SaveChangesAsync();
+
+            var visible = await ListInvitationsAsync(otherClient, path);
+            Assert.Equal(invitation.Invitation.Id, Assert.Single(visible).Id);
+            Assert.Equal("Pending", Assert.Single(visible).Status);
+
+            var administratorInvitation = await CreateInvitationAsync(
+                otherClient, otherToken, path, new { PhoneNumber = "+15551234567" });
+
+            using var administratorRevoke = await SendApiRequestAsync(
+                otherClient, HttpMethod.Post,
+                $"{path}/{invitation.Invitation.Id}/revoke", otherToken);
+            Assert.Equal(HttpStatusCode.NoContent, administratorRevoke.StatusCode);
+
+            membership.Status = MembershipStatus.Revoked;
+            await database.SaveChangesAsync();
+
+            await AssertAccessDeniedAsync(otherClient, otherToken, path,
+                administratorInvitation.Invitation.Id, HttpStatusCode.NotFound);
+
+            var ownerVisible = await ListInvitationsAsync(ownerClient, path);
+            Assert.Equal(2, ownerVisible.Length);
+            Assert.Equal("Pending", Assert.Single(ownerVisible, row =>
+                row.Id == administratorInvitation.Invitation.Id).Status);
+
+            using var deletedHousehold = await SendApiRequestAsync(
+                ownerClient, HttpMethod.Post, $"/api/households/{household.Id}/delete",
+                ownerToken, new { ConfirmationName = household.Name });
+            Assert.Equal(HttpStatusCode.NoContent, deletedHousehold.StatusCode);
+
+            await AssertAccessDeniedAsync(ownerClient, ownerToken, path,
+                administratorInvitation.Invitation.Id, HttpStatusCode.NotFound);
+        }
+        finally
+        {
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, otherEmail);
+        }
+    }
+
+    [Fact]
+    public async Task HouseholdInvitations_RequireValidContactExpiryAndCsrf()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        using var client = factory.CreateClient(
+            new WebApplicationFactoryClientOptions
+            {
+                AllowAutoRedirect = false,
+                HandleCookies = true
+            });
+        var email = await CreateTestUserAsync(factory);
+
+        try
+        {
+            var token = await LoginForInvitationAsync(client, email);
+            var household = await CreateInvitationTestHouseholdAsync(
+                client, token, "Invitation Validation Test Household");
+            var path = $"/api/households/{household.Id}/invitations";
+            var validBody = new { Email = "recipient@example.test" };
+
+            using var missingCsrf = await SendApiRequestAsync(
+                client, HttpMethod.Post, path, body: validBody);
+            using var invalidCsrf = await SendApiRequestAsync(
+                client, HttpMethod.Post, path, "invalid-token", validBody);
+            Assert.Equal(HttpStatusCode.BadRequest, missingCsrf.StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, invalidCsrf.StatusCode);
+
+            object[] invalidBodies =
+            {
+                new { },
+                new { Email = "   " },
+                new { Email = "not-an-email" },
+                new { PhoneNumber = "15551234567" },
+                new { PhoneNumber = "+015551234567" },
+                new { Email = "recipient@example.test", PhoneNumber = "+1 5551234567" },
+                new { Email = "not-an-email", PhoneNumber = "+15551234567" },
+                new { Email = "recipient@example.test", LifetimeHours = 0 },
+                new { Email = "recipient@example.test", LifetimeHours = 169 }
+            };
+
+            foreach (var body in invalidBodies)
+            {
+                using var response = await SendApiRequestAsync(
+                    client, HttpMethod.Post, path, token, body);
+                Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            }
+
+            Assert.Empty(await ListInvitationsAsync(client, path));
+        }
+        finally
+        {
+            await DeleteTestHouseholdsAsync(factory, email);
+            await DeleteTestUserAsync(factory, email);
         }
     }
 }

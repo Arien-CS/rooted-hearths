@@ -1,0 +1,117 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Antiforgery;
+
+namespace RootedHearths.Api.Households;
+
+public static class HouseholdInvitationEndpoints
+{
+    public const string RateLimitPolicy = "household-invitations";
+
+    public static void MapRootedHearthsHouseholdInvitations(this WebApplication app)
+    {
+        var invitations = app.MapGroup("/api/households/{id:guid}/invitations")
+            .RequireAuthorization()
+            .RequireRateLimiting(RateLimitPolicy);
+
+        invitations.MapGet("", async (
+            Guid id,
+            HttpContext context,
+            HouseholdInvitationService service,
+            CancellationToken cancellationToken) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+
+            if (!TryGetUserId(context, out var userId))
+            {
+                return Results.Unauthorized();
+            }
+
+            var result = await service.ListAsync(userId, id, cancellationToken);
+
+            return result.Status == InvitationOperationStatus.Success
+                ? Results.Ok(result.Invitations)
+                : Failure(result.Status);
+        });
+
+        invitations.MapPost("", async (
+            Guid id,
+            CreateInvitationRequest request,
+            HttpContext context,
+            IAntiforgery antiforgery,
+            HouseholdInvitationService service,
+            CancellationToken cancellationToken) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+
+            if (!TryGetUserId(context, out var userId))
+            {
+                return Results.Unauthorized();
+            }
+
+            try
+            {
+                await antiforgery.ValidateRequestAsync(context);
+            }
+            catch (AntiforgeryValidationException)
+            {
+                return Results.BadRequest("Invalid security token.");
+            }
+
+            var result = await service.CreateAsync(
+                userId, id, request.Email, request.PhoneNumber,
+                request.LifetimeHours, cancellationToken);
+
+            return result.Status == InvitationOperationStatus.Success
+                ? Results.Json(result.Created, statusCode: StatusCodes.Status201Created)
+                : Failure(result.Status);
+        });
+
+        invitations.MapPost("/{invitationId:guid}/revoke", async (
+            Guid id,
+            Guid invitationId,
+            HttpContext context,
+            IAntiforgery antiforgery,
+            HouseholdInvitationService service,
+            CancellationToken cancellationToken) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+
+            if (!TryGetUserId(context, out var userId))
+            {
+                return Results.Unauthorized();
+            }
+
+            try
+            {
+                await antiforgery.ValidateRequestAsync(context);
+            }
+            catch (AntiforgeryValidationException)
+            {
+                return Results.BadRequest("Invalid security token.");
+            }
+
+            var status = await service.RevokeAsync(
+                userId, id, invitationId, cancellationToken);
+
+            return status == InvitationOperationStatus.Success
+                ? Results.NoContent()
+                : Failure(status);
+        });
+    }
+
+    private static IResult Failure(InvitationOperationStatus status) => status switch
+    {
+        InvitationOperationStatus.NotFound => Results.NotFound(),
+        InvitationOperationStatus.Forbidden => Results.StatusCode(StatusCodes.Status403Forbidden),
+        InvitationOperationStatus.InvalidInput => Results.BadRequest(
+            "Provide a valid email address or canonical E.164 phone number and a lifetime of 1 to 168 hours."),
+        InvitationOperationStatus.Conflict => Results.Conflict("Invitation is no longer pending."),
+        _ => Results.StatusCode(StatusCodes.Status500InternalServerError)
+    };
+
+    private static bool TryGetUserId(HttpContext context, out Guid userId) =>
+        Guid.TryParse(context.User.FindFirstValue(ClaimTypes.NameIdentifier), out userId)
+        && userId != Guid.Empty;
+
+    public record CreateInvitationRequest(string? Email, string? PhoneNumber, int? LifetimeHours);
+}

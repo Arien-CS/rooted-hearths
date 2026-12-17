@@ -1,4 +1,6 @@
 using System.Security.Claims;
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using RootedHearths.Api.Data;
 using RootedHearths.Api.Identity;
@@ -30,6 +32,30 @@ builder.Services.AddRootedHearthsIdentity(
     builder.Environment.IsDevelopment());
 
 builder.Services.AddScoped<HouseholdService>();
+builder.Services.AddScoped<HouseholdInvitationService>();
+
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = (context, _) =>
+    {
+        context.HttpContext.Response.Headers.CacheControl = "no-store";
+        return ValueTask.CompletedTask;
+    };
+
+    options.AddPolicy(
+        HouseholdInvitationEndpoints.RateLimitPolicy,
+        context => RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 60,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+});
+
 var app = builder.Build();
 if (isSetupCommand)
 {
@@ -75,6 +101,7 @@ app.MapGet("/api/auth/session", (HttpContext context) =>
 
 app.MapRootedHearthsAuth();
 app.MapRootedHearthsHouseholds();
+app.MapRootedHearthsHouseholdInvitations();
 app.Run();
 
 public partial class Program { }
