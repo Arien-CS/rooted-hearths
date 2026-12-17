@@ -7,6 +7,7 @@ using Xunit;
 
 namespace RootedHearths.Api.Tests;
 
+[Collection("PostgreSQL integration")]
 public class DatabaseIntegrationTests
 {
     private static async Task<RootedHearthsDbContext>

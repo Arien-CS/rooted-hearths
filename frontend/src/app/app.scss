@@ -1,0 +1,39 @@
+:host {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  min-height: 100dvh;
+}
+
+.brand-header {
+  padding: 24px;
+  text-align: center;
+}
+
+.brand-header h1 {
+  margin: 0;
+  font-family: Georgia, serif;
+  font-weight: 500;
+  font-size: clamp(1.8rem, 4vw, 2.6rem);
+}
+
+.app-content {
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+router-outlet {
+  display: none;
+}
+
+.connection-footer {
+  padding: 12px;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--rh-muted);
+}
+
+.connection-footer button {
+  font-size: 0.75rem;
+  padding: 8px 12px;
+}

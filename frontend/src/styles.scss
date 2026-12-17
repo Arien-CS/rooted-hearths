@@ -1,1 +1,103 @@
 /* You can add global styles to this file, and also import other style files */
+:root {
+  --rh-background: #f7f4ee;
+  --rh-surface: #ffffff;
+  --rh-text: #29372e;
+  --rh-muted: #626a61;
+  --rh-accent: #466653;
+  --rh-accent-hover: #34513f;
+  --rh-border: #d9ded5;
+  --rh-error: #a33131;
+  --rh-radius: 20px;
+
+  font-family: system-ui, sans-serif;
+  color: var(--rh-text);
+  background: var(--rh-background);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+}
+
+button,
+input {
+  font: inherit;
+}
+
+.rh-card {
+  width: 100%;
+  max-width: 420px;
+  padding: clamp(24px, 5vw, 40px);
+  background: var(--rh-surface);
+  border: 1px solid var(--rh-border);
+  border-radius: var(--rh-radius);
+  box-shadow: 0 12px 40px rgb(41 55 46 / 7%);
+}
+
+.rh-card h2 {
+  margin-top: 0;
+  font-family: Georgia, serif;
+  font-size: 2rem;
+  font-weight: 500;
+}
+
+form {
+  display: grid;
+  gap: 12px;
+}
+
+label {
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+input {
+  width: 100%;
+  padding: 13px;
+  border: 1px solid var(--rh-border);
+  border-radius: 10px;
+  color: var(--rh-text);
+  background: var(--rh-surface);
+}
+
+button {
+  padding: 13px 18px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--rh-accent);
+  color: white;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 150ms ease;
+}
+
+button:hover:not(:disabled) {
+  background: var(--rh-accent-hover);
+}
+
+button:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+input:focus-visible,
+button:focus-visible {
+  outline: 3px solid var(--rh-accent);
+  outline-offset: 3px;
+}
+
+.field-error {
+  color: var(--rh-error);
+  font-size: 0.9rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}
