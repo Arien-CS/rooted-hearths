@@ -3176,4 +3176,246 @@ public class AuthenticationIntegrationTests
         }
     }
 
+
+    private static async Task<bool> PurgeTestRegistrationAsync(
+        WebApplicationFactory<Program> factory, Guid registrationId, VerificationClock clock)
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+        return await new RegistrationCleanupService(database, clock).PurgeAsync(registrationId);
+    }
+
+    [Fact]
+    public async Task RegistrationCleanup_ConcurrentExpiryReleasesAccountAndPreservesInvitationAndBudgets()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        using var client = factory.CreateClient();
+        var ownerEmail = await CreateTestUserAsync(factory);
+        var email = $"cleanup-{Guid.NewGuid():N}@example.test";
+        const string phone = "+12025550141";
+        Guid? abandonedUserId = null;
+
+        try
+        {
+            var csrf = await LoginForInvitationAsync(client, ownerEmail);
+            var household = await CreateInvitationTestHouseholdAsync(
+                client, csrf, "Registration Cleanup Test");
+            var invitation = await CreateInvitationAsync(client, csrf,
+                $"/api/households/{household.Id}/invitations", new { Email = email });
+            var capability = Assert.IsType<RegistrationCapability>(
+                (await BeginTestRegistrationAsync(factory, invitation.Token, email, phone)).Capability);
+
+            var clock = new VerificationClock { Now = DateTimeOffset.UtcNow };
+            var delivery = new VerificationDelivery();
+            Assert.Equal(ContactChallengeIssueStatus.Issued,
+                (await IssueEnrollmentChallengeAsync(factory, capability.RegistrationId,
+                    capability.Secret, ContactVerificationChannel.Email, delivery, clock)).Status);
+            var message = Assert.Single(delivery.Sent);
+            Assert.Equal(ContactChallengeConfirmStatus.Confirmed,
+                await ConfirmEnrollmentChallengeAsync(factory, capability.RegistrationId,
+                    capability.Secret, message.Id, message.Secret, clock));
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var registration = await database.PendingRegistrations.AsNoTracking()
+                .SingleAsync(item => item.Id == capability.RegistrationId);
+            abandonedUserId = registration.UserId;
+            var accountKey = registration.UserId.ToString("N");
+            var destinationKey = Convert.ToHexString(
+                SHA256.HashData(Encoding.UTF8.GetBytes(email.ToUpperInvariant())));
+
+            clock.Now = registration.ExpiresAtUtc.AddTicks(-10);
+            Assert.False(await PurgeTestRegistrationAsync(factory, registration.Id, clock));
+
+            clock.Now = registration.ExpiresAtUtc;
+            var results = await Task.WhenAll(
+                PurgeTestRegistrationAsync(factory, registration.Id, clock),
+                PurgeTestRegistrationAsync(factory, registration.Id, clock));
+            Assert.Single(results, result => result);
+            Assert.Single(results, result => !result);
+            Assert.False(await PurgeTestRegistrationAsync(factory, registration.Id, clock));
+
+            Assert.False(await database.Users.AnyAsync(item => item.Id == registration.UserId));
+            Assert.False(await database.PendingRegistrations.AnyAsync(item => item.Id == registration.Id));
+            Assert.False(await database.ContactVerificationChallenges.AnyAsync(
+                item => item.UserId == registration.UserId));
+            Assert.False(await database.ContactVerificationAuditEvents.AnyAsync(
+                item => item.UserId == registration.UserId));
+
+            var preserved = await database.HouseholdInvitations.AsNoTracking()
+                .SingleAsync(item => item.Id == invitation.Invitation.Id);
+            Assert.Null(preserved.AcceptedAtUtc);
+            Assert.Null(preserved.RevokedAtUtc);
+            Assert.True(preserved.ExpiresAtUtc > clock.Now);
+            Assert.True(await database.Households.AnyAsync(item => item.Id == household.Id));
+            Assert.True(await database.Users.AnyAsync(item => item.Email == ownerEmail));
+            Assert.Equal(2, await database.ContactVerificationRateLimits.CountAsync(item =>
+                item.Channel == ContactVerificationChannel.Email
+                && ((item.Scope == ContactVerificationLimitScope.Account && item.ScopeKey == accountKey)
+                    || (item.Scope == ContactVerificationLimitScope.Destination && item.ScopeKey == destinationKey))
+                && item.IssuedCount == 1));
+
+            // Retry with the same invitation and contacts once the abandoned
+            // account's reservations have been released.
+            var provider = scope.ServiceProvider;
+            var registrations = new InvitationRegistrationService(database,
+                provider.GetRequiredService<UserManager<ApplicationUser>>(),
+                provider.GetRequiredService<ILookupNormalizer>(), clock);
+            var retry = await registrations.BeginAsync(invitation.Token, "Retry Test", email, phone);
+            Assert.Equal(RegistrationStartStatus.Started, retry.Status);
+            var fresh = Assert.IsType<RegistrationCapability>(retry.Capability);
+            Assert.NotEqual(capability.RegistrationId, fresh.RegistrationId);
+            Assert.NotEqual(capability.Secret, fresh.Secret);
+            Assert.Null(await ValidateTestRegistrationAsync(
+                factory, capability.RegistrationId, capability.Secret, clock));
+        }
+        finally
+        {
+            await DeleteTestUserAsync(factory, email);
+
+            // The cleanup operation deliberately does not remove rate-limit rows.
+            // Remove this test fixture's old account key and destination key only.
+            await using (var scope = factory.Services.CreateAsyncScope())
+            {
+                var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+                var accountKey = abandonedUserId?.ToString("N");
+                var destinationKey = Convert.ToHexString(
+                    SHA256.HashData(Encoding.UTF8.GetBytes(email.ToUpperInvariant())));
+                await database.ContactVerificationRateLimits.Where(item =>
+                    (item.Scope == ContactVerificationLimitScope.Account && item.ScopeKey == accountKey)
+                    || (item.Scope == ContactVerificationLimitScope.Destination && item.ScopeKey == destinationKey))
+                    .ExecuteDeleteAsync();
+            }
+
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, ownerEmail);
+        }
+    }
+
+    [Theory]
+    [InlineData("Cancelled", true)]
+    [InlineData("Revoked", true)]
+    [InlineData("InvitationExpired", true)]
+    [InlineData("ActiveAccount", false)]
+    [InlineData("Completed", false)]
+    [InlineData("HasMembership", false)]
+    [InlineData("Live", false)]
+    public async Task RegistrationCleanup_OnlyRemovesEligiblePendingAccounts(
+        string state, bool expectedRemoved)
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        using var client = factory.CreateClient();
+        var ownerEmail = await CreateTestUserAsync(factory);
+        var email = $"cleanup-{Guid.NewGuid():N}@example.test";
+
+        try
+        {
+            var csrf = await LoginForInvitationAsync(client, ownerEmail);
+            var household = await CreateInvitationTestHouseholdAsync(
+                client, csrf, "Cleanup Eligibility Test");
+            var path = $"/api/households/{household.Id}/invitations";
+            var invite = await CreateInvitationAsync(client, csrf, path,
+                new { Email = email, LifetimeHours = state == "InvitationExpired" ? 1 : 48 });
+            var capability = Assert.IsType<RegistrationCapability>(
+                (await BeginTestRegistrationAsync(factory, invite.Token, email, "+12025550142")).Capability);
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var registration = await database.PendingRegistrations.AsNoTracking()
+                .SingleAsync(item => item.Id == capability.RegistrationId);
+            var registrations = database.PendingRegistrations.Where(item => item.Id == registration.Id);
+            var clock = new VerificationClock { Now = DateTimeOffset.UtcNow };
+
+            switch (state)
+            {
+                case "Cancelled":
+                    await registrations.ExecuteUpdateAsync(setters => setters
+                        .SetProperty(item => item.CancelledAtUtc, (DateTimeOffset?)registration.CreatedAtUtc)
+                        .SetProperty(item => item.SessionTokenHash, (string?)null));
+                    break;
+                case "Revoked":
+                    using (var response = await SendApiRequestAsync(client, HttpMethod.Post,
+                        $"{path}/{invite.Invitation.Id}/revoke", csrf))
+                    {
+                        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+                    }
+                    break;
+                case "InvitationExpired":
+                    clock.Now = capability.ExpiresAtUtc;
+                    Assert.True(clock.Now < registration.ExpiresAtUtc);
+                    break;
+                case "ActiveAccount":
+                    await database.Users.Where(item => item.Id == registration.UserId)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(
+                            item => item.IsRegistrationPending, false));
+                    clock.Now = registration.ExpiresAtUtc;
+                    break;
+                case "Completed":
+                    await registrations.ExecuteUpdateAsync(setters => setters
+                        .SetProperty(item => item.CompletedAtUtc, (DateTimeOffset?)registration.CreatedAtUtc)
+                        .SetProperty(item => item.SessionTokenHash, (string?)null));
+                    clock.Now = registration.ExpiresAtUtc;
+                    break;
+                case "HasMembership":
+                    database.HouseholdMemberships.Add(new HouseholdMembership
+                    {
+                        HouseholdId = household.Id,
+                        UserId = registration.UserId,
+                        Role = HouseholdRole.Member,
+                        Status = MembershipStatus.Active
+                    });
+                    await database.SaveChangesAsync();
+                    clock.Now = registration.ExpiresAtUtc;
+                    break;
+                case "Live":
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(state));
+            }
+
+            if (state == "Cancelled")
+            {
+                var maintenance = new RegistrationCleanupService(database, clock);
+                await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+                    () => maintenance.PurgeEligibleAsync(0));
+                await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+                    () => maintenance.PurgeEligibleAsync(RegistrationCleanupService.MaximumBatchSize + 1));
+                Assert.InRange(await maintenance.PurgeEligibleAsync(),
+                    1, RegistrationCleanupService.MaximumBatchSize);
+            }
+            else
+            {
+                Assert.Equal(expectedRemoved,
+                    await PurgeTestRegistrationAsync(factory, registration.Id, clock));
+            }
+            Assert.Equal(!expectedRemoved, await database.Users.AnyAsync(
+                item => item.Id == registration.UserId));
+            Assert.Equal(!expectedRemoved, await database.PendingRegistrations.AnyAsync(
+                item => item.Id == registration.Id));
+            Assert.True(await database.HouseholdInvitations.AnyAsync(item => item.Id == invite.Invitation.Id));
+            Assert.True(await database.Households.AnyAsync(item => item.Id == household.Id));
+
+            Assert.False(await PurgeTestRegistrationAsync(factory, Guid.Empty, clock));
+            Assert.False(await PurgeTestRegistrationAsync(factory, Guid.NewGuid(), clock));
+        }
+        finally
+        {
+            // Remove the deliberately inconsistent test membership before the
+            // fixture user, and the registration before its invitation.
+            await using (var scope = factory.Services.CreateAsyncScope())
+            {
+                var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+                var fixtureUsers = database.Users.Where(item => item.Email == email)
+                    .Select(item => item.Id);
+                await database.HouseholdMemberships.Where(item => fixtureUsers.Contains(item.UserId))
+                    .ExecuteDeleteAsync();
+            }
+            await DeleteTestUserAsync(factory, email);
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, ownerEmail);
+        }
+    }
+
 }
