@@ -1,6 +1,6 @@
 # Contact verification challenges
 
-This increment adds persistence only; existing registration, sign-in and contact confirmation behavior is unchanged. No verification endpoints, delivery providers or secrets are enabled.
+The persistent challenge model and internal issuance service are implemented. Existing registration, sign-in and contact confirmation behavior is unchanged. No public verification endpoints or real delivery providers are enabled.
 
 ## Approved verification settings
 
@@ -15,6 +15,13 @@ Each account has at most one current challenge per channel, with a newly generat
 
 ## Required implementation and release checks
 
-The schema is not an enforcement mechanism by itself. Future issuance and verification must lock the account and current challenge in the same order in a transaction; enforce cooldown, expiry, attempt limits and single use; rotate the ID when resending; and check the current contact and security stamp before changing confirmation flags. A verification secret must be bound to the account, channel, exact destination, challenge ID and purpose. Use the existing Identity token infrastructure where suitable, and verify the configured token provider and lifetime behavior before enabling delivery. Challenge state must not allow a code from an earlier resend to verify the new challenge. Confirm the contact and consume the challenge atomically.
+The schema is not an enforcement mechanism by itself. Issuance locks the account row and replaces its previous channel challenge inside a transaction. Future confirmation must use the same account-first lock order; enforce cooldown, expiry, attempt limits and single use; rotate the ID when resending; and check the current contact and security stamp before changing confirmation flags. A verification secret must be bound to the account, channel, exact destination, challenge ID and purpose. Use the existing Identity token infrastructure where suitable, and verify the configured token provider and lifetime behavior before enabling delivery. Resending rotates the challenge ID and token purpose, so the previous challenge ID cannot be consumed. Confirm the contact and consume the challenge atomically.
 
 Add account- and destination-based abuse limits across resends, plus IP-based limits, to stop repeated requests from resetting an effective guessing budget. The five-attempt limit applies to a single challenge, not an unlimited series of challenges. Store no verification secrets in logs, URLs recorded by the server, or API responses. Design verified-contact uniqueness and account recovery separately before enabling public self-registration, phone sign-in or invitation acceptance. No contact changes or password recovery are authorized by these current-contact challenges.
+
+
+## Internal issuance service
+
+The service validates the current unconfirmed account contact, enforces the persisted 60-second cooldown per channel and creates a fresh challenge ID. It uses Identity token providers (data-protected email token or phone code) with a purpose containing the channel, unique challenge ID and a digest of the destination. Delivery receives the challenge ID and secret only after the transaction commits. Results contain status, ID and expiry but never the secret. Failed delivery retains the cooldown; superseded challenge IDs remain invalid. A provider must not log destinations, tokens, or sensitive exception details.
+
+Tests use the existing isolated PostgreSQL test database and an in-memory delivery fake. The real provider, durable cross-resend abuse limits, authorized issuance endpoints, confirmation and verified-contact uniqueness remain implementation and production release gates.

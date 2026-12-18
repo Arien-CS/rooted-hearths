@@ -14,6 +14,7 @@ public interface IContactVerificationDelivery
 {
     /// <summary>
     /// Submit a previously generated verification secret to the selected channel.
+    /// The challenge ID permits the sender to construct a link or correlate a message.
     /// The destination must be validated by the caller. Phone destinations use canonical
     /// E.164 format; email destinations use the validated email delivery address,
     /// rather than a case-normalized Identity comparison value.
@@ -23,6 +24,7 @@ public interface IContactVerificationDelivery
     /// secret except when necessary to deliver to the intended recipient.
     /// </summary>
     Task DeliverAsync(
+        Guid challengeId,
         ContactVerificationChannel channel,
         string destination,
         string verificationSecret,
