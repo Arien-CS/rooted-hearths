@@ -28,14 +28,14 @@ The database does not establish ownership or enforce cross-table completion cond
 
 The backend-only `InvitationRegistrationService.BeginAsync` validates both contacts and the exact invitation token, locks and rechecks the issuer's active owner/administrator membership and the invitation, and creates the passwordless pending account and registration in one transaction. The capability is independently generated, its digest alone is saved, and its returned expiration is capped by the invitation. An existing account or registration is not overwritten, and no membership, sign-in session or verification message is created. Unavailable invitations, mismatched recipients and existing accounts share one failure status.
 
-The service intentionally has no HTTP endpoint. Abandoned pending accounts reserve their email and invitation until the maintenance cleanup operation runs. Enrollment endpoint rate limiting, actual delivery, browser enrollment and acceptance endpoints must be completed before enabling the public registration flow.
+Abandoned pending accounts reserve their email and invitation until the maintenance cleanup operation runs. Actual delivery, scheduled cleanup, deployment security and browser enrollment must be completed before enabling public registration.
 
 
 ## Registration session validation
 
 `InvitationRegistrationService.ValidateAsync` requires both the registration ID and the exact capability secret. It returns a backend-only snapshot of verification progress and the effective expiration, or null for all unavailable sessions. It never extends the lifetime, confirms contacts, signs in, or grants membership. The capability is intentionally reusable during enrollment; cancelled or completed records have their digest cleared and cannot be reused.
 
-The transaction-aware validator rechecks all mutable authorization and expiry conditions after locking the issuer, household/membership, invitation, pending user and registration in that order. A status snapshot is not permission to perform a later mutation: verification, cleanup and finalization must use the same lock ordering and hold the transaction through any authorized writes. No enrollment routes are enabled yet.
+The transaction-aware validator rechecks all mutable authorization and expiry conditions after locking the issuer, household/membership, invitation, pending user and registration in that order. A status snapshot is not permission to perform a later mutation: verification, cleanup and finalization must use the same lock ordering and hold the transaction through any authorized writes. Enrollment routes are disabled by default.
 
 
 ## Enrollment-bound contact verification
@@ -56,9 +56,27 @@ Deletion removes the temporary account, its registration and associated verifica
 
 `InvitationRegistrationService.ActivateAsync` checks the registration capability using the same locked validation as verification, requires both verified contacts, and enforces the configured Identity password validators and the login endpoint's 128-character input bound. The password is passed to Identity's password-add operation, not stored or logged as plaintext. Clearing the pending flag, setting the password hash and rotating the security stamp, completing the registration, clearing its capability digest and revoking any unused verification challenges occur in one database transaction. A failed Identity update or elapsed enrollment deadline rolls back the transaction; a consumed capability cannot set a second password.
 
-The resulting account can sign in normally, but activation does not accept an invitation, create a household membership or issue a login cookie. Completed registration records remain for lifecycle tracking and cannot be purged by abandoned-account cleanup. HTTP endpoints and actual contact delivery remain disabled.
+The resulting account can sign in normally, but activation does not accept an invitation, create a household membership or issue a login cookie. Completed registration records remain for lifecycle tracking and cannot be purged by abandoned-account cleanup. Enrollment HTTP endpoints are gated by configuration and actual contact delivery remains unconfigured.
 
 
 ## Joining the household
 
-After activation, the recipient signs in normally and supplies the original invitation capability to the separate invitation acceptance service. The registration capability cannot be reused as an invitation. Acceptance grants only the Member role, requires current verified target matching, and preserves the completed registration record. Neither activation nor acceptance has a new public HTTP endpoint yet.
+After activation, the recipient signs in normally and supplies the original invitation capability to the separate invitation acceptance service. The registration capability cannot be reused as an invitation. Acceptance grants only the Member role, requires current verified target matching, and preserves the completed registration record. Activation uses the gated registration API. Invitation acceptance uses a separate authenticated endpoint.
+
+
+## Registration HTTP API
+
+Registration is disabled by default (`Registration:Enabled = false`). Even if enabled, requests fail closed with 503 unless an `IContactVerificationDelivery` implementation is registered. No real provider or scheduled maintenance job is configured in this increment; do not enable registration for deployment until both exist, HTTPS and reverse-proxy settings are validated, and the full flow is tested. The fake provider is only registered in integration tests.
+
+Use `GET /api/auth/csrf` and send the X-XSRF-TOKEN request header on every POST. All enrollment calls are anonymous-account operations; signed-in users must sign out first. A successful start stores the registration ID and capability together in an HttpOnly, SameSite=Strict cookie with the effective registration expiration. HTTPS uses Secure cookies (production always uses a Secure `__Host-` cookie). This is not an authentication cookie and is never returned in a response body.
+
+| Method and path | Request / response |
+|---|---|
+| POST /api/registration/start | invitationToken, displayName, email, phoneNumber; 201 and verification status |
+| GET /api/registration/session | Cookie only; emailConfirmed, phoneConfirmed, expiresAtUtc |
+| POST /api/registration/verification/issue | channel: Email or Phone; challengeId and expiresAtUtc |
+| POST /api/registration/verification/confirm | challengeId, code; 204 on success |
+| POST /api/registration/activate | password; 204, clears enrollment cookie; normal sign-in remains separate |
+| POST /api/household-invitations/accept | Authenticated request, token in body; household summary after success |
+
+Enrollment and acceptance responses use no-store, including early failures. Enrollment is limited to 20 requests/minute per observed IP, without a queue; persistent verification account/destination budgets remain in place. Acceptance shares the invitation-management IP limit. Request bodies on these routes are bounded to 8 KiB (including an enforced server body-size limit when the hosting feature is available). Enrollment and acceptance DTOs containing credentials or contacts redact their string representations. No invitation, registration or challenge secret is returned in response JSON or placed in request URLs. The registration cookie's path is required to be / for the production __Host- prefix; it is only interpreted by registration routes. Do not enable request-body or cookie logging at the app or proxy.

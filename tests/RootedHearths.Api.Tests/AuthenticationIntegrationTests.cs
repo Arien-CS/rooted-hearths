@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -3946,6 +3947,286 @@ public class AuthenticationIntegrationTests
             await DeleteTestUserAsync(factory, email);
             await DeleteTestUserAsync(factory, ownerEmail);
         }
+    }
+
+
+    private static WebApplicationFactory<Program> CreateEnrollmentApiFactory(
+        WebApplicationFactory<Program> factory, bool enabled, VerificationDelivery? delivery)
+    {
+        return factory.WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureAppConfiguration((_, configuration) =>
+                configuration.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Registration:Enabled"] = enabled.ToString()
+                }));
+            if (delivery is not null)
+            {
+                builder.ConfigureServices(services =>
+                    services.AddSingleton<IContactVerificationDelivery>(delivery));
+            }
+        });
+    }
+
+    private sealed record EnrollmentStatusApiResponse(
+        bool EmailConfirmed, bool PhoneConfirmed, DateTimeOffset ExpiresAtUtc);
+    private sealed record EnrollmentChallengeApiResponse(Guid ChallengeId, DateTimeOffset ExpiresAtUtc);
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task RegistrationApi_FailsClosedUnlessEnabledAndDeliveryConfigured(
+        bool enabled, bool hasDelivery)
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        var delivery = hasDelivery ? new VerificationDelivery() : null;
+        using var api = CreateEnrollmentApiFactory(factory, enabled, delivery);
+        using var ownerClient = api.CreateClient();
+        using var client = api.CreateClient();
+        var ownerEmail = await CreateTestUserAsync(api);
+        var email = $"api-enrollment-{Guid.NewGuid():N}@example.test";
+
+        try
+        {
+            var ownerCsrf = await LoginForInvitationAsync(ownerClient, ownerEmail);
+            var household = await CreateInvitationTestHouseholdAsync(
+                ownerClient, ownerCsrf, "Disabled Enrollment Test");
+            var invite = await CreateInvitationAsync(ownerClient, ownerCsrf,
+                $"/api/households/{household.Id}/invitations", new { Email = email });
+            using var response = await SendApiRequestAsync(client, HttpMethod.Post,
+                "/api/registration/start", await GetCsrfTokenAsync(client),
+                new { InvitationToken = invite.Token, DisplayName = "Enrollment Test",
+                    Email = email, PhoneNumber = "+12025550171" });
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+            Assert.True(response.Headers.CacheControl?.NoStore == true);
+            Assert.False(response.Headers.TryGetValues("Set-Cookie", out _));
+
+            await using var scope = api.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            Assert.False(await database.Users.AnyAsync(item => item.Email == email));
+        }
+        finally
+        {
+            await DeleteTestUserAsync(api, email);
+            await DeleteTestHouseholdsAsync(api, ownerEmail);
+            await DeleteTestUserAsync(api, ownerEmail);
+        }
+    }
+
+    [Fact]
+    public async Task RegistrationApi_EnrollmentCookieAndCsrfSeparateRegistrationFromLogin()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        var delivery = new VerificationDelivery();
+        using var api = CreateEnrollmentApiFactory(factory, true, delivery);
+        using var ownerClient = api.CreateClient();
+        using var client = api.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost"),
+            HandleCookies = true
+        });
+        using var unrelatedClient = api.CreateClient();
+        var ownerEmail = await CreateTestUserAsync(api);
+        var email = $"api-enrollment-{Guid.NewGuid():N}@example.test";
+        const string phone = "+12025550172";
+        const string password = "Fictional Enrollment API Password 2026";
+
+        try
+        {
+            var ownerCsrf = await LoginForInvitationAsync(ownerClient, ownerEmail);
+            var household = await CreateInvitationTestHouseholdAsync(
+                ownerClient, ownerCsrf, "Enrollment API Test");
+            var invite = await CreateInvitationAsync(ownerClient, ownerCsrf,
+                $"/api/households/{household.Id}/invitations", new { Email = email, PhoneNumber = phone });
+            var body = new { InvitationToken = invite.Token, DisplayName = "Enrollment API Test",
+                Email = email, PhoneNumber = phone };
+            var csrf = await GetCsrfTokenAsync(client);
+
+            using var missingCsrf = await SendApiRequestAsync(client, HttpMethod.Post,
+                "/api/registration/start", body: body);
+            Assert.Equal(HttpStatusCode.BadRequest, missingCsrf.StatusCode);
+            using var started = await SendApiRequestAsync(client, HttpMethod.Post,
+                "/api/registration/start", csrf, body);
+            Assert.Equal(HttpStatusCode.Created, started.StatusCode);
+            Assert.True(started.Headers.CacheControl?.NoStore == true);
+            var cookieHeader = Assert.Single(started.Headers.GetValues("Set-Cookie"),
+                value => value.StartsWith(RegistrationEndpoints.DevelopmentCookieName + "=",
+                    StringComparison.Ordinal));
+            Assert.Contains("httponly", cookieHeader, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("samesite=strict", cookieHeader, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("path=/", cookieHeader, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("secure", cookieHeader, StringComparison.OrdinalIgnoreCase);
+            var cookieValue = cookieHeader.Split(';')[0].Split('=', 2)[1];
+            Assert.Matches("^[0-9a-f]{32}[.][A-Za-z0-9_-]{43}$", cookieValue);
+            var startJson = await started.Content.ReadAsStringAsync();
+            Assert.DoesNotContain(cookieValue, startJson);
+            Assert.DoesNotContain(cookieValue[33..], startJson);
+            Assert.DoesNotContain(invite.Token, startJson);
+            var status = await started.Content.ReadFromJsonAsync<EnrollmentStatusApiResponse>();
+            Assert.NotNull(status);
+            Assert.False(status.EmailConfirmed);
+            Assert.False(status.PhoneConfirmed);
+
+            using var repeat = await SendApiRequestAsync(client, HttpMethod.Post,
+                "/api/registration/start", csrf, body);
+            Assert.Equal(HttpStatusCode.Conflict, repeat.StatusCode);
+            using var noLogin = await client.GetAsync("/api/auth/session");
+            Assert.Equal(HttpStatusCode.Unauthorized, noLogin.StatusCode);
+            using var noHouseholds = await client.GetAsync("/api/households");
+            Assert.Equal(HttpStatusCode.Unauthorized, noHouseholds.StatusCode);
+            using var otherSession = await unrelatedClient.GetAsync("/api/registration/session");
+            Assert.Equal(HttpStatusCode.Unauthorized, otherSession.StatusCode);
+
+            using var premature = await SendApiRequestAsync(client, HttpMethod.Post,
+                "/api/registration/activate", csrf, new { Password = password });
+            Assert.Equal(HttpStatusCode.Conflict, premature.StatusCode);
+
+            foreach (var channel in new[] { "Email", "Phone" })
+            {
+                using var issue = await SendApiRequestAsync(client, HttpMethod.Post,
+                    "/api/registration/verification/issue", csrf, new { Channel = channel });
+                Assert.Equal(HttpStatusCode.OK, issue.StatusCode);
+                var challenge = await issue.Content.ReadFromJsonAsync<EnrollmentChallengeApiResponse>();
+                Assert.NotNull(challenge);
+                var message = Assert.Single(delivery.Sent, item => item.Id == challenge.ChallengeId);
+                using (var json = JsonDocument.Parse(await issue.Content.ReadAsStringAsync()))
+                {
+                    Assert.Equal(2, json.RootElement.EnumerateObject().Count());
+                    Assert.True(json.RootElement.TryGetProperty("challengeId", out _));
+                    Assert.True(json.RootElement.TryGetProperty("expiresAtUtc", out _));
+                }
+
+                using var noCookie = await SendApiRequestAsync(unrelatedClient, HttpMethod.Post,
+                    "/api/registration/verification/confirm", await GetCsrfTokenAsync(unrelatedClient),
+                    new { challenge.ChallengeId, Code = message.Secret });
+                Assert.Equal(HttpStatusCode.Unauthorized, noCookie.StatusCode);
+                using var missingToken = await SendApiRequestAsync(client, HttpMethod.Post,
+                    "/api/registration/verification/confirm", body: new { challenge.ChallengeId, Code = message.Secret });
+                Assert.Equal(HttpStatusCode.BadRequest, missingToken.StatusCode);
+                using var confirmed = await SendApiRequestAsync(client, HttpMethod.Post,
+                    "/api/registration/verification/confirm", csrf,
+                    new { challenge.ChallengeId, Code = message.Secret });
+                Assert.Equal(HttpStatusCode.NoContent, confirmed.StatusCode);
+            }
+
+            var verified = await client.GetFromJsonAsync<EnrollmentStatusApiResponse>("/api/registration/session");
+            Assert.NotNull(verified);
+            Assert.True(verified.EmailConfirmed);
+            Assert.True(verified.PhoneConfirmed);
+            using var activated = await SendApiRequestAsync(client, HttpMethod.Post,
+                "/api/registration/activate", csrf, new { Password = password });
+            Assert.Equal(HttpStatusCode.NoContent, activated.StatusCode);
+            Assert.Contains(activated.Headers.GetValues("Set-Cookie"), value =>
+                value.StartsWith(RegistrationEndpoints.DevelopmentCookieName + "=;", StringComparison.Ordinal));
+            using var ended = await client.GetAsync("/api/registration/session");
+            Assert.Equal(HttpStatusCode.Unauthorized, ended.StatusCode);
+            using var stillAnonymous = await client.GetAsync("/api/auth/session");
+            Assert.Equal(HttpStatusCode.Unauthorized, stillAnonymous.StatusCode);
+
+            using var login = await LoginAsync(client, email, password, await GetCsrfTokenAsync(client));
+            Assert.Equal(HttpStatusCode.NoContent, login.StatusCode);
+            using var accepted = await SendApiRequestAsync(client, HttpMethod.Post,
+                "/api/household-invitations/accept", await GetCsrfTokenAsync(client), new { Token = invite.Token });
+            Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+            var member = await accepted.Content.ReadFromJsonAsync<HouseholdSummary>();
+            Assert.NotNull(member);
+            Assert.Equal(household.Id, member.Id);
+            Assert.Equal("Member", member.Role);
+        }
+        finally
+        {
+            await using (var scope = api.Services.CreateAsyncScope())
+            {
+                var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+                var users = database.Users.Where(item => item.Email == email).Select(item => item.Id);
+                await database.PendingRegistrations.Where(item => users.Contains(item.UserId))
+                    .ExecuteDeleteAsync();
+            }
+            await DeleteTestHouseholdsAsync(api, ownerEmail);
+            await DeleteTestUserAsync(api, email);
+            await DeleteTestUserAsync(api, ownerEmail);
+        }
+    }
+
+    [Fact]
+    public async Task InvitationAcceptanceApi_UsesAuthenticatedRecipientAndRequiresCsrf()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        using var ownerClient = factory.CreateClient();
+        using var recipientClient = factory.CreateClient();
+        using var otherClient = factory.CreateClient();
+        var ownerEmail = await CreateTestUserAsync(factory);
+        var email = await CreateTestUserAsync(factory);
+        var otherEmail = await CreateTestUserAsync(factory);
+
+        try
+        {
+            var ownerCsrf = await LoginForInvitationAsync(ownerClient, ownerEmail);
+            var household = await CreateInvitationTestHouseholdAsync(
+                ownerClient, ownerCsrf, "Acceptance API Test");
+            var invite = await CreateInvitationAsync(ownerClient, ownerCsrf,
+                $"/api/households/{household.Id}/invitations", new { Email = email });
+            var path = "/api/household-invitations/accept";
+            var userId = await SetTestContactsAsync(factory, email, true, "+12025550173");
+
+            using var anonymous = await SendApiRequestAsync(otherClient, HttpMethod.Post,
+                path, await GetCsrfTokenAsync(otherClient), new { Token = invite.Token });
+            Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+            Assert.True(anonymous.Headers.CacheControl?.NoStore == true);
+
+            var otherCsrf = await LoginForInvitationAsync(otherClient, otherEmail);
+            using var wrongUser = await SendApiRequestAsync(otherClient, HttpMethod.Post,
+                path, otherCsrf, new { Token = invite.Token, UserId = userId });
+            Assert.Equal(HttpStatusCode.NotFound, wrongUser.StatusCode);
+
+            var csrf = await LoginForInvitationAsync(recipientClient, email);
+            using var missingCsrf = await SendApiRequestAsync(recipientClient, HttpMethod.Post,
+                path, body: new { Token = invite.Token });
+            Assert.Equal(HttpStatusCode.BadRequest, missingCsrf.StatusCode);
+            using var accepted = await SendApiRequestAsync(recipientClient, HttpMethod.Post,
+                path, csrf, new { Token = invite.Token });
+            Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+            Assert.True(accepted.Headers.CacheControl?.NoStore == true);
+
+            using var replay = await SendApiRequestAsync(recipientClient, HttpMethod.Post,
+                path, csrf, new { Token = invite.Token });
+            Assert.Equal(HttpStatusCode.NotFound, replay.StatusCode);
+        }
+        finally
+        {
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, email);
+            await DeleteTestUserAsync(factory, otherEmail);
+        }
+    }
+
+    [Fact]
+    public async Task RegistrationApi_BoundsRequestsAndThrottlesEnrollmentTraffic()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        using var api = CreateEnrollmentApiFactory(factory, true, new VerificationDelivery());
+        using var client = api.CreateClient();
+
+        using var oversized = await SendApiRequestAsync(client, HttpMethod.Post,
+            "/api/registration/start", body: new { DisplayName = new string('x', 9000) });
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, oversized.StatusCode);
+        Assert.True(oversized.Headers.CacheControl?.NoStore == true);
+
+        for (var i = 0; i < 20; i++)
+        {
+            using var response = await client.GetAsync("/api/registration/session");
+            Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        }
+
+        using var limited = await client.GetAsync("/api/registration/session");
+        Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
+        Assert.True(limited.Headers.CacheControl?.NoStore == true);
     }
 
 }

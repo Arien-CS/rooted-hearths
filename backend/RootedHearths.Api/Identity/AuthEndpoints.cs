@@ -14,6 +14,7 @@ public static class AuthEndpoints
             HttpContext context,
             IAntiforgery antiforgery) =>
         {
+            context.Response.Headers.CacheControl = "no-store";
             var tokens = antiforgery.GetAndStoreTokens(context);
 
             context.Response.Cookies.Append(

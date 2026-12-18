@@ -97,6 +97,41 @@ public static class HouseholdInvitationEndpoints
                 ? Results.NoContent()
                 : Failure(status);
         });
+
+        // The recipient authenticates as themselves. Token is supplied only in
+        // the body, and no caller-supplied user or household ID is trusted.
+        app.MapPost("/api/household-invitations/accept", async (
+            AcceptInvitationRequest request, HttpContext context,
+            IAntiforgery antiforgery, HouseholdInvitationService service,
+            CancellationToken cancellationToken) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            if (!TryGetUserId(context, out var userId))
+            {
+                return Results.Unauthorized();
+            }
+
+            try
+            {
+                await antiforgery.ValidateRequestAsync(context);
+            }
+            catch (AntiforgeryValidationException)
+            {
+                return Results.BadRequest("Invalid security token.");
+            }
+
+            var result = await service.AcceptAsync(userId, request.Token, cancellationToken);
+            return result.Status switch
+            {
+                InvitationAcceptanceStatus.Accepted => Results.Ok(result.Household),
+                InvitationAcceptanceStatus.MembershipExists => Results.Conflict("Membership already exists."),
+                InvitationAcceptanceStatus.DuplicateName => Results.Conflict(
+                    "You already belong to a household with this name."),
+                _ => Results.NotFound()
+            };
+        })
+        .RequireAuthorization()
+        .RequireRateLimiting(RateLimitPolicy);
     }
 
     private static IResult Failure(InvitationOperationStatus status) => status switch
@@ -112,6 +147,11 @@ public static class HouseholdInvitationEndpoints
     private static bool TryGetUserId(HttpContext context, out Guid userId) =>
         Guid.TryParse(context.User.FindFirstValue(ClaimTypes.NameIdentifier), out userId)
         && userId != Guid.Empty;
+
+    public sealed record AcceptInvitationRequest(string? Token)
+    {
+        public override string ToString() => nameof(AcceptInvitationRequest) + " (redacted)";
+    }
 
     public record CreateInvitationRequest(string? Email, string? PhoneNumber, int? LifetimeHours);
 }
