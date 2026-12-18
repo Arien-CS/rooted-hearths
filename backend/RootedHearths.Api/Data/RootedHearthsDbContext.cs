@@ -23,6 +23,9 @@ public class RootedHearthsDbContext
     public DbSet<HouseholdInvitation> HouseholdInvitations
         => Set<HouseholdInvitation>();
 
+    public DbSet<ContactVerificationChallenge> ContactVerificationChallenges
+        => Set<ContactVerificationChallenge>();
+
     protected override void OnModelCreating(
         ModelBuilder builder)
     {
@@ -33,6 +36,87 @@ public class RootedHearthsDbContext
             entity.Property(user => user.DisplayName)
                 .IsRequired()
                 .HasMaxLength(100);
+        });
+
+        builder.Entity<ContactVerificationChallenge>(entity =>
+        {
+            entity.ToTable("contact_verification_challenges", table =>
+            {
+                table.HasCheckConstraint(
+                    "ck_contact_challenge_channel",
+                    "channel IN ('Email', 'Phone')");
+
+                table.HasCheckConstraint(
+                    "ck_contact_challenge_destination",
+                    """
+                    (channel = 'Email' AND destination ~ '[^[:space:]]')
+                    OR (channel = 'Phone' AND destination ~ '^[+][1-9][0-9]{1,14}$')
+                    """);
+
+                table.HasCheckConstraint(
+                    "ck_contact_challenge_expiry",
+                    """
+                    (channel = 'Email' AND expires_at_utc = created_at_utc + INTERVAL '30 minutes')
+                    OR (channel = 'Phone' AND expires_at_utc = created_at_utc + INTERVAL '5 minutes')
+                    """);
+
+                table.HasCheckConstraint(
+                    "ck_contact_challenge_attempts",
+                    "failed_attempts BETWEEN 0 AND 5");
+
+                table.HasCheckConstraint(
+                    "ck_contact_challenge_exclusive_state",
+                    "consumed_at_utc IS NULL OR revoked_at_utc IS NULL");
+
+                table.HasCheckConstraint(
+                    "ck_contact_challenge_consumption",
+                    """
+                    consumed_at_utc IS NULL OR
+                    (consumed_at_utc >= created_at_utc
+                    AND consumed_at_utc < expires_at_utc
+                    AND failed_attempts < 5)
+                    """);
+
+                table.HasCheckConstraint(
+                    "ck_contact_challenge_revocation",
+                    "revoked_at_utc IS NULL OR revoked_at_utc >= created_at_utc");
+            });
+
+            entity.HasKey(challenge => challenge.Id);
+
+            entity.Property(challenge => challenge.Id)
+                .HasColumnName("id");
+            entity.Property(challenge => challenge.UserId)
+                .HasColumnName("user_id");
+            entity.Property(challenge => challenge.Channel)
+                .HasColumnName("channel")
+                .HasConversion<string>()
+                .HasMaxLength(10);
+            entity.Property(challenge => challenge.Destination)
+                .HasColumnName("destination")
+                .IsRequired()
+                .HasMaxLength(256);
+            entity.Property(challenge => challenge.CreatedAtUtc)
+                .HasColumnName("created_at_utc");
+            entity.Property(challenge => challenge.ExpiresAtUtc)
+                .HasColumnName("expires_at_utc");
+            entity.Property(challenge => challenge.FailedAttempts)
+                .HasColumnName("failed_attempts");
+            entity.Property(challenge => challenge.ConsumedAtUtc)
+                .HasColumnName("consumed_at_utc");
+            entity.Property(challenge => challenge.RevokedAtUtc)
+                .HasColumnName("revoked_at_utc");
+
+            // One current challenge per account and channel. Issuance will rotate
+            // the challenge ID in a transaction, invalidating superseded secrets.
+            entity.HasIndex(challenge => new { challenge.UserId, challenge.Channel })
+                .IsUnique();
+
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(challenge => challenge.UserId)
+                .IsRequired()
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         builder.Entity<Household>(entity =>

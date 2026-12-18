@@ -70,6 +70,9 @@ public class DatabaseIntegrationTests
         Assert.Contains(migrations, migration =>
             migration.EndsWith("_AddHouseholdInvitations"));
 
+        Assert.Contains(migrations, migration =>
+            migration.EndsWith("_AddContactVerificationChallenges"));
+
         Assert.Empty(
             await context.Database.GetPendingMigrationsAsync());
     }
@@ -649,5 +652,224 @@ public async Task DeletingReferencedRecords_IsRejected(
                 .ExecuteDeleteAsync());
 
         Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, exception.SqlState);
+    }
+
+    private static ContactVerificationChallenge NewContactChallenge(
+        Guid userId, ContactVerificationChannel channel)
+    {
+        var now = DateTimeOffset.FromUnixTimeSeconds(
+            DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+
+        return new ContactVerificationChallenge
+        {
+            UserId = userId,
+            Channel = channel,
+            Destination = channel == ContactVerificationChannel.Email
+                ? "RECIPIENT@EXAMPLE.TEST" : "+15551234567",
+            CreatedAtUtc = now,
+            ExpiresAtUtc = now.AddMinutes(
+                channel == ContactVerificationChannel.Email
+                    ? ContactVerificationChallenge.EmailLifetimeMinutes
+                    : ContactVerificationChallenge.PhoneLifetimeMinutes)
+        };
+    }
+
+    private static async Task<Guid> SeedContactUserAsync(
+        RootedHearthsDbContext context)
+    {
+        var user = new ApplicationUser
+        {
+            Id = Guid.NewGuid(),
+            DisplayName = "Challenge Test User"
+        };
+
+        context.Users.Add(user);
+        await context.SaveChangesAsync();
+        return user.Id;
+    }
+
+    [Fact]
+    public async Task ContactChallenges_SupportOneRecordForEachChannel()
+    {
+        await using var context = await CreateContextAsync();
+        await using var transaction =
+            await context.Database.BeginTransactionAsync();
+
+        var userId = await SeedContactUserAsync(context);
+        var email = NewContactChallenge(userId, ContactVerificationChannel.Email);
+        var phone = NewContactChallenge(userId, ContactVerificationChannel.Phone);
+
+        context.ContactVerificationChallenges.AddRange(email, phone);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var stored = await context.ContactVerificationChallenges
+            .Where(item => item.UserId == userId)
+            .ToListAsync();
+
+        Assert.Equal(2, stored.Count);
+        foreach (var challenge in new[] { email, phone })
+        {
+            var record = Assert.Single(stored, row => row.Id == challenge.Id);
+            Assert.Equal(challenge.Channel, record.Channel);
+            Assert.Equal(challenge.Destination, record.Destination);
+            Assert.Equal(challenge.CreatedAtUtc, record.CreatedAtUtc);
+            Assert.Equal(challenge.ExpiresAtUtc, record.ExpiresAtUtc);
+            Assert.Equal(0, record.FailedAttempts);
+            Assert.Null(record.ConsumedAtUtc);
+            Assert.Null(record.RevokedAtUtc);
+        }
+
+        var account = await context.Users.SingleAsync(user => user.Id == userId);
+        Assert.False(account.EmailConfirmed);
+        Assert.False(account.PhoneNumberConfirmed);
+    }
+
+    [Theory]
+    [InlineData(ContactVerificationChannel.Email)]
+    [InlineData(ContactVerificationChannel.Phone)]
+    public async Task ContactChallenges_RejectDuplicateAccountChannel(
+        ContactVerificationChannel channel)
+    {
+        await using var context = await CreateContextAsync();
+        await using var transaction =
+            await context.Database.BeginTransactionAsync();
+
+        var userId = await SeedContactUserAsync(context);
+        context.ContactVerificationChallenges.Add(NewContactChallenge(userId, channel));
+        await context.SaveChangesAsync();
+
+        context.ContactVerificationChallenges.Add(NewContactChallenge(userId, channel));
+        await AssertInvitationConstraintAsync(
+            context, PostgresErrorCodes.UniqueViolation);
+    }
+
+    [Theory]
+    [InlineData("consumed")]
+    [InlineData("revoked")]
+    [InlineData("exhausted")]
+    public async Task ContactChallenges_PersistTerminalAndAttemptStates(string state)
+    {
+        await using var context = await CreateContextAsync();
+        await using var transaction =
+            await context.Database.BeginTransactionAsync();
+
+        var userId = await SeedContactUserAsync(context);
+        var challenge = NewContactChallenge(userId, ContactVerificationChannel.Phone);
+
+        switch (state)
+        {
+            case "consumed":
+                challenge.FailedAttempts = 4;
+                challenge.ConsumedAtUtc = challenge.CreatedAtUtc.AddMinutes(1);
+                break;
+            case "revoked":
+                challenge.RevokedAtUtc = challenge.ExpiresAtUtc.AddMinutes(1);
+                break;
+            case "exhausted":
+                challenge.FailedAttempts = ContactVerificationChallenge.MaximumFailedAttempts;
+                break;
+        }
+
+        context.ContactVerificationChallenges.Add(challenge);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var record = await context.ContactVerificationChallenges
+            .SingleAsync(item => item.Id == challenge.Id);
+        Assert.Equal(challenge.FailedAttempts, record.FailedAttempts);
+        Assert.Equal(challenge.ConsumedAtUtc, record.ConsumedAtUtc);
+        Assert.Equal(challenge.RevokedAtUtc, record.RevokedAtUtc);
+    }
+
+    [Theory]
+    [InlineData("unknown-channel")]
+    [InlineData("blank-email")]
+    [InlineData("bad-phone")]
+    [InlineData("email-expiry-too-short")]
+    [InlineData("email-expiry-too-long")]
+    [InlineData("phone-expiry-too-long")]
+    [InlineData("phone-expiry-too-short")]
+    [InlineData("negative-attempts")]
+    [InlineData("too-many-attempts")]
+    [InlineData("consumed-before-creation")]
+    [InlineData("consumed-at-expiration")]
+    [InlineData("consumed-after-exhaustion")]
+    [InlineData("consumed-and-revoked")]
+    [InlineData("revoked-before-creation")]
+    public async Task ContactChallenges_RejectInvalidState(string invalidState)
+    {
+        await using var context = await CreateContextAsync();
+        await using var transaction =
+            await context.Database.BeginTransactionAsync();
+
+        var userId = await SeedContactUserAsync(context);
+        var channel = invalidState.StartsWith("phone-", StringComparison.Ordinal)
+            || invalidState == "bad-phone"
+            ? ContactVerificationChannel.Phone : ContactVerificationChannel.Email;
+        var challenge = NewContactChallenge(userId, channel);
+
+        switch (invalidState)
+        {
+            case "unknown-channel": challenge.Channel = (ContactVerificationChannel)99; break;
+            case "blank-email": challenge.Destination = "   "; break;
+            case "bad-phone": challenge.Destination = "+1 555 123 4567"; break;
+            case "email-expiry-too-short": challenge.ExpiresAtUtc = challenge.CreatedAtUtc.AddMinutes(29); break;
+            case "email-expiry-too-long": challenge.ExpiresAtUtc = challenge.CreatedAtUtc.AddMinutes(31); break;
+            case "phone-expiry-too-long": challenge.ExpiresAtUtc = challenge.CreatedAtUtc.AddMinutes(6); break;
+            case "phone-expiry-too-short": challenge.ExpiresAtUtc = challenge.CreatedAtUtc.AddMinutes(4); break;
+            case "negative-attempts": challenge.FailedAttempts = -1; break;
+            case "too-many-attempts": challenge.FailedAttempts = 6; break;
+            case "consumed-before-creation": challenge.ConsumedAtUtc = challenge.CreatedAtUtc.AddSeconds(-1); break;
+            case "consumed-at-expiration": challenge.ConsumedAtUtc = challenge.ExpiresAtUtc; break;
+            case "consumed-after-exhaustion":
+                challenge.FailedAttempts = 5;
+                challenge.ConsumedAtUtc = challenge.CreatedAtUtc.AddMinutes(1);
+                break;
+            case "consumed-and-revoked":
+                challenge.ConsumedAtUtc = challenge.CreatedAtUtc.AddMinutes(1);
+                challenge.RevokedAtUtc = challenge.CreatedAtUtc.AddMinutes(2);
+                break;
+            case "revoked-before-creation": challenge.RevokedAtUtc = challenge.CreatedAtUtc.AddSeconds(-1); break;
+            default: throw new ArgumentOutOfRangeException(nameof(invalidState));
+        }
+
+        context.ContactVerificationChallenges.Add(challenge);
+        await AssertInvitationConstraintAsync(
+            context, PostgresErrorCodes.CheckViolation);
+    }
+
+    [Fact]
+    public async Task ContactChallenges_RejectUnknownAccount()
+    {
+        await using var context = await CreateContextAsync();
+        await using var transaction =
+            await context.Database.BeginTransactionAsync();
+
+        context.ContactVerificationChallenges.Add(
+            NewContactChallenge(Guid.NewGuid(), ContactVerificationChannel.Email));
+
+        await AssertInvitationConstraintAsync(
+            context, PostgresErrorCodes.ForeignKeyViolation);
+    }
+
+    [Fact]
+    public async Task ContactChallenges_AreRemovedWithAccount()
+    {
+        await using var context = await CreateContextAsync();
+        await using var transaction =
+            await context.Database.BeginTransactionAsync();
+
+        var userId = await SeedContactUserAsync(context);
+        context.ContactVerificationChallenges.AddRange(
+            NewContactChallenge(userId, ContactVerificationChannel.Email),
+            NewContactChallenge(userId, ContactVerificationChannel.Phone));
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        await context.Users.Where(user => user.Id == userId).ExecuteDeleteAsync();
+
+        Assert.False(await context.ContactVerificationChallenges
+            .AnyAsync(item => item.UserId == userId));
     }
 }

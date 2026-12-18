@@ -386,6 +386,72 @@ namespace RootedHearths.Api.Data.Migrations
                     b.ToTable("AspNetUsers", (string)null);
                 });
 
+            modelBuilder.Entity("RootedHearths.Api.Identity.ContactVerificationChallenge", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Channel")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("channel");
+
+                    b.Property<DateTimeOffset?>("ConsumedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("consumed_at_utc");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<string>("Destination")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("destination");
+
+                    b.Property<DateTimeOffset>("ExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at_utc");
+
+                    b.Property<int>("FailedAttempts")
+                        .HasColumnType("integer")
+                        .HasColumnName("failed_attempts");
+
+                    b.Property<DateTimeOffset?>("RevokedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("revoked_at_utc");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "Channel")
+                        .IsUnique();
+
+                    b.ToTable("contact_verification_challenges", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_contact_challenge_attempts", "failed_attempts BETWEEN 0 AND 5");
+
+                            t.HasCheckConstraint("ck_contact_challenge_channel", "channel IN ('Email', 'Phone')");
+
+                            t.HasCheckConstraint("ck_contact_challenge_consumption", "consumed_at_utc IS NULL OR\r\n(consumed_at_utc >= created_at_utc\r\nAND consumed_at_utc < expires_at_utc\r\nAND failed_attempts < 5)");
+
+                            t.HasCheckConstraint("ck_contact_challenge_destination", "(channel = 'Email' AND destination ~ '[^[:space:]]')\r\nOR (channel = 'Phone' AND destination ~ '^[+][1-9][0-9]{1,14}$')");
+
+                            t.HasCheckConstraint("ck_contact_challenge_exclusive_state", "consumed_at_utc IS NULL OR revoked_at_utc IS NULL");
+
+                            t.HasCheckConstraint("ck_contact_challenge_expiry", "(channel = 'Email' AND expires_at_utc = created_at_utc + INTERVAL '30 minutes')\r\nOR (channel = 'Phone' AND expires_at_utc = created_at_utc + INTERVAL '5 minutes')");
+
+                            t.HasCheckConstraint("ck_contact_challenge_revocation", "revoked_at_utc IS NULL OR revoked_at_utc >= created_at_utc");
+                        });
+                });
+
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRoleClaim<System.Guid>", b =>
                 {
                     b.HasOne("Microsoft.AspNetCore.Identity.IdentityRole<System.Guid>", null)
@@ -481,6 +547,15 @@ namespace RootedHearths.Api.Data.Migrations
                     b.Navigation("Household");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("RootedHearths.Api.Identity.ContactVerificationChallenge", b =>
+                {
+                    b.HasOne("RootedHearths.Api.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("RootedHearths.Api.Households.Household", b =>
