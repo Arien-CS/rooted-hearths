@@ -88,6 +88,23 @@
           </form>
         }
 
+        @if (canRename()) {
+          <section class="invitation-section">
+            <button type="button" class="secondary-button invitations-toggle"
+              [attr.aria-expanded]="invitationsOpen()"
+              aria-controls="household-invitations-panel"
+              [disabled]="busy()"
+              (click)="toggleInvitations()">
+              {{ invitationsOpen() ? 'Close invitations' : 'Manage invitations' }}
+            </button>
+            @if (invitationsOpen()) {
+              <app-household-invitations [householdId]="household.id"
+                [disabled]="busy()"
+                (mutationBusy)="invitationsBusy.set($event)" />
+            }
+          </section>
+        }
+
         @if (canDelete()) {
           <div class="delete-section">
             @if (!confirmingDelete()) {

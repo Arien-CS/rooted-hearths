@@ -18,6 +18,7 @@ import { finalize, switchMap } from 'rxjs';
 
 import { AuthService } from '../../core/services/auth.service';
 import { HouseholdSelectionService } from '../../core/services/household-selection.service';
+import { HouseholdInvitations } from './household-invitations';
 
 import {
   HouseholdService,
@@ -27,7 +28,7 @@ import {
 
 @Component({
   selector: 'app-household-management',
-  imports: [ReactiveFormsModule, DatePipe],
+  imports: [ReactiveFormsModule, DatePipe, HouseholdInvitations],
   templateUrl: './household-management.html',
   styleUrl: './household-management.scss'
 })
@@ -62,6 +63,9 @@ export class HouseholdManagement {
     this.selectedHousehold()?.role === 'Owner'
   );
 
+  protected readonly invitationsOpen = signal(false);
+  protected readonly invitationsBusy = signal(false);
+
   protected readonly recentlyDeletedOpen = signal(false);
   protected readonly deletedHouseholds =
     signal<DeletedHouseholdSummary[]>([]);
@@ -81,7 +85,7 @@ export class HouseholdManagement {
   protected readonly busy = computed(() =>
     this.loading() || this.loadingDeleted() || this.creating()
     || this.renaming() || this.deleting() || this.restoringId() !== null
-    || this.signingOut()
+    || this.signingOut() || this.invitationsBusy()
   );
 
   protected readonly confirmationName = new FormControl('', {
@@ -127,6 +131,7 @@ export class HouseholdManagement {
     this.auth.getSession().pipe(
       switchMap(session => {
         if (this.userId !== session.userId) {
+          this.closeInvitations();
           this.selectedId.set(null);
         }
         this.userId = session.userId;
@@ -238,6 +243,9 @@ export class HouseholdManagement {
       return;
     }
 
+    if (this.selectedId() !== household.id) {
+      this.closeInvitations();
+    }
     this.selectedId.set(household.id);
     this.cancelDelete();
     this.renameName.reset(household.name);
@@ -248,6 +256,7 @@ export class HouseholdManagement {
   }
 
   private clearSelection(): void {
+    this.closeInvitations();
     this.selectedId.set(null);
     this.renameName.reset();
     this.cancelDelete();
@@ -255,6 +264,22 @@ export class HouseholdManagement {
     if (this.userId) {
       this.selection.clearSelection(this.userId);
     }
+  }
+
+  protected toggleInvitations(): void {
+    if (!this.canRename() || this.busy()) {
+      return;
+    }
+    if (this.invitationsOpen()) {
+      this.closeInvitations();
+    } else {
+      this.invitationsOpen.set(true);
+    }
+  }
+
+  private closeInvitations(): void {
+    this.invitationsOpen.set(false);
+    this.invitationsBusy.set(false);
   }
 
   protected toggleRecentlyDeleted(): void {

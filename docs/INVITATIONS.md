@@ -62,3 +62,10 @@ Acceptance consumes the invitation and creates an active Member membership in on
 ## Invitation acceptance API
 
 `POST /api/household-invitations/accept` requires a normal authenticated session and the existing antiforgery token. Send only `{"token":"…"}` in the JSON body. Recipient identity comes from the authenticated principal, not request data. A successful response is the new household summary (200); unavailable invitations return 404 without recipient information, and an existing membership or duplicate household name returns 409 only after verified recipient matching. All responses are no-store. The route uses the same IP limit as invitation management, and accepts a bounded request body. New-account enrollment remains separately gated until delivery and maintenance are configured.
+
+
+## Invitation management interface
+
+Owners and administrators can expand **Manage invitations** within the selected household on the management page. They may enter either contact or both, select the expiration in hours (1–168, default 48), and create an invitation. The one-time code is shown in a read-only field, with an explicit copy action and manual-copy fallback. It is discarded on Done, closing the panel, switching households, loss of permission, or revocation. Only summaries (status, targeted contacts, expiration) are subsequently fetched. The code and invitation summaries are not persisted to browser storage. The interface currently copies the code, not a share URL; the recipient-facing registration/acceptance pages and link flow are a later increment.
+
+The panel loads invitations on opening, supports refresh and explicit revocation confirmation, uses the browser's current timezone for displayed dates, and inherits the navy-and-cream theme tokens. Members do not see the management controls; the server remains authoritative. In-progress invitation mutations temporarily disable household switching and other management actions. Reads are cancelled when the panel is destroyed; an interrupted create may already have succeeded on the server and should be reconciled by refreshing the list, revoking the inaccessible code and issuing a new one.

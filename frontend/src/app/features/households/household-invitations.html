@@ -1,0 +1,94 @@
+<section id="household-invitations-panel" aria-label="Household invitations">
+  @if (error()) {
+    <p class="field-error" role="alert">{{ error() }}</p>
+  }
+
+  @if (!accessDenied()) {
+    @if (created(); as result) {
+      <div class="invitation-code">
+        <h4>Invitation created</h4>
+        <p>Share this private code with the intended recipient. It cannot be retrieved after you close this panel.</p>
+        <label for="invitation-code">Invitation code</label>
+        <input id="invitation-code" #invitationToken type="text"
+          [value]="result.token" readonly autocomplete="off" spellcheck="false"
+          autocapitalize="off" />
+        <div class="invite-actions">
+          <button type="button" (click)="copyCode()" [disabled]="busy()">Copy code</button>
+          <button type="button" class="secondary-button" (click)="discardCode()" [disabled]="busy()">Done</button>
+        </div>
+        @if (copyStatus()) {
+          <p role="status">{{ copyStatus() }}</p>
+        }
+      </div>
+    }
+
+    <form class="invitation-form" novalidate (submit)="$event.preventDefault(); create()">
+      <h4>Invite someone</h4>
+      <p>Enter an email, phone number, or both. The recipient must verify each contact you specify.</p>
+      <label for="invitation-email">Email address (optional)</label>
+      <input id="invitation-email" type="email" [formControl]="email" maxlength="256"
+        autocomplete="off" [readOnly]="busy() || !!created()" />
+      @if (email.touched && email.invalid) {
+        <p class="field-error">Enter a valid email address.</p>
+      }
+      <label for="invitation-phone">Phone number (optional)</label>
+      <input id="invitation-phone" type="tel" [formControl]="phone" maxlength="16"
+        placeholder="+12025550100" autocomplete="off" [readOnly]="busy() || !!created()" />
+      @if (phone.touched && phone.invalid) {
+        <p class="field-error">Use international format with country code, no spaces.</p>
+      }
+      <label for="invitation-lifetime">Expires in (hours)</label>
+      <input id="invitation-lifetime" type="number" [formControl]="lifetime"
+        min="1" max="168" step="1" [readOnly]="busy() || !!created()" />
+      @if (lifetime.touched && !validLifetime()) {
+        <p class="field-error">Choose a whole number from 1 to 168 hours.</p>
+      }
+      <button type="submit" [disabled]="busy() || listFailed() || !!created() || !validRequest()">
+        {{ creating() ? 'Creating invitation...' : 'Create invitation' }}
+      </button>
+    </form>
+
+    <div class="invite-list-heading">
+      <h4>Invitations</h4>
+      <button type="button" class="secondary-button" (click)="load()" [disabled]="busy()">Refresh</button>
+    </div>
+
+    @if (notice()) {
+      <p role="status">{{ notice() }}</p>
+    }
+
+    @if (loading()) {
+      <p role="status">Loading invitations...</p>
+    } @else if (!listFailed()) {
+      @for (invitation of invitations(); track invitation.id) {
+        <article class="invitation-row">
+          <div class="invite-recipient">
+            @if (invitation.email) { <strong>{{ invitation.email }}</strong> }
+            @if (invitation.phoneNumber) { <span>{{ invitation.phoneNumber }}</span> }
+          </div>
+          <span class="invitation-status" [class.pending]="status(invitation) === 'Pending'">
+            {{ status(invitation) }}
+          </span>
+          <p class="invite-expiration">Expires {{ invitation.expiresAtUtc | date:'medium' }}</p>
+          @if (status(invitation) === 'Pending') {
+            @if (confirmingId() === invitation.id) {
+              <div class="revoke-confirmation">
+                <p>Revoke this invitation? The code will stop working.</p>
+                <div class="invite-actions">
+                  <button type="button" class="secondary-button" (click)="cancelRevoke()" [disabled]="busy()">Cancel</button>
+                  <button type="button" class="danger-button" (click)="revoke(invitation)" [disabled]="busy()">
+                    {{ revokingId() === invitation.id ? 'Revoking...' : 'Confirm revoke' }}
+                  </button>
+                </div>
+              </div>
+            } @else {
+              <button type="button" class="danger-outline" (click)="beginRevoke(invitation)" [disabled]="busy()">Revoke</button>
+            }
+          }
+        </article>
+      } @empty {
+        <p>No invitations yet.</p>
+      }
+    }
+  }
+</section>

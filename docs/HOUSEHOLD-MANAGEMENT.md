@@ -8,6 +8,7 @@ The authenticated dashboard shows the active household and links to the househol
 |---|---|---|---|
 | View active household | Yes | Yes | Yes |
 | Rename | Yes | Yes | No |
+| Manage invitations | Yes | Yes | No |
 | Soft-delete | Yes | No | No |
 | List recoverable deleted households | Yes | No | No |
 | Restore | Yes | No | No |
@@ -34,4 +35,4 @@ All endpoints below are under `/api/households`. Authenticated responses use no-
 | GET /deleted | Recoverable deleted households owned by caller |
 | POST /{id}/restore | Restore a household within its recovery window |
 
-Invitation-only registration, member administration, audit logging and permanent retention cleanup remain planned. Do not expose real private household data until production security and recovery controls have been validated.
+Owners and administrators can manage invitations for the selected household; the one-time code is not persisted in the browser. Recipient registration screens, member administration, broader audit logging and permanent retention cleanup remain planned. Do not expose real private household data until production security and recovery controls have been validated.

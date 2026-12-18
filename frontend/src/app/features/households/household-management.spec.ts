@@ -7,12 +7,14 @@ import { vi } from 'vitest';
 import { HouseholdManagement } from './household-management';
 import { AuthService } from '../../core/services/auth.service';
 import { HouseholdService } from '../../core/services/household.service';
+import { HouseholdInvitationService } from '../../core/services/household-invitation.service';
 import { HouseholdSelectionService } from '../../core/services/household-selection.service';
 
 describe('HouseholdManagement', () => {
   let fixture: ComponentFixture<HouseholdManagement>;
 
   const getHouseholds = vi.fn();
+  const listInvitations = vi.fn();
   const createHousehold = vi.fn();
   const renameHousehold = vi.fn();
   const getDeletedHouseholds = vi.fn();
@@ -41,6 +43,7 @@ describe('HouseholdManagement', () => {
 
   beforeEach(async () => {
     getHouseholds.mockReset();
+    listInvitations.mockReset().mockReturnValue(of([]));
     createHousehold.mockReset();
     renameHousehold.mockReset();
     getDeletedHouseholds.mockReset();
@@ -76,6 +79,10 @@ describe('HouseholdManagement', () => {
             deleteHousehold,
             restoreHousehold
           }
+        },
+        {
+          provide: HouseholdInvitationService,
+          useValue: { list: listInvitations }
         },
         {
           provide: AuthService,
@@ -488,4 +495,23 @@ describe('HouseholdManagement', () => {
 
     expect(navigateByUrl).toHaveBeenCalledWith('/dashboard');
   });
+
+  it('shows invitations only for household managers and closes the panel when switching', () => {
+    fixture.destroy();
+    getHouseholds.mockReturnValue(of([household, secondHousehold]));
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+
+    expect(listInvitations).not.toHaveBeenCalled();
+    click('.invitations-toggle');
+    expect(listInvitations).toHaveBeenCalledWith(household.id);
+    expect(fixture.nativeElement.querySelector('app-household-invitations')).not.toBeNull();
+
+    fixture.nativeElement.querySelectorAll('.household-option')[1].click();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.invitations-toggle')).toBeNull();
+    expect(fixture.nativeElement.querySelector('app-household-invitations')).toBeNull();
+    expect(listInvitations).toHaveBeenCalledTimes(1);
+  });
+
 });
