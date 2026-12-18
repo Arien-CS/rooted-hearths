@@ -19,9 +19,20 @@ public class ContactVerificationService(
     IContactVerificationDelivery delivery,
     TimeProvider clock)
 {
-    public async Task<ContactChallengeIssueResult> IssueAsync(
+    // Ordinary account verification must never be used for pending registration.
+    public Task<ContactChallengeIssueResult> IssueAsync(
         Guid userId, ContactVerificationChannel channel,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        IssueCoreAsync(userId, channel, null, null, cancellationToken);
+
+    public Task<ContactChallengeIssueResult> IssueForRegistrationAsync(
+        Guid registrationId, string? registrationSecret, ContactVerificationChannel channel,
+        CancellationToken cancellationToken = default) =>
+        IssueCoreAsync(Guid.Empty, channel, registrationId, registrationSecret, cancellationToken);
+
+    private async Task<ContactChallengeIssueResult> IssueCoreAsync(
+        Guid userId, ContactVerificationChannel channel, Guid? registrationId,
+        string? registrationSecret, CancellationToken cancellationToken)
     {
         if (channel is not (ContactVerificationChannel.Email or ContactVerificationChannel.Phone))
         {
@@ -31,12 +42,25 @@ public class ContactVerificationService(
         ContactVerificationChallenge challenge;
         string deliveryAddress;
         string secret;
+        RegistrationSessionSnapshot? enrollment = null;
 
         await using (var transaction = await database.Database.BeginTransactionAsync(
             IsolationLevel.ReadCommitted, cancellationToken))
         {
-            // Lock the account first. Future confirmation and contact changes must
-            // use the same lock order before reading or changing challenge state.
+            if (registrationId is Guid id)
+            {
+                enrollment = await LockEnrollmentAsync(id, registrationSecret, cancellationToken);
+                if (enrollment is null)
+                {
+                    return new(ContactChallengeIssueStatus.NotFound);
+                }
+
+                // The account comes exclusively from the validated capability.
+                userId = enrollment.UserId;
+            }
+
+            // Ordinary verification locks the account first. Enrollment already
+            // holds the issuer, household, invitation, account and registration locks.
             var accounts = await database.Users.FromSqlInterpolated(
                 $"""
                 SELECT * FROM "AspNetUsers"
@@ -45,7 +69,7 @@ public class ContactVerificationService(
                 """).AsNoTracking().ToListAsync(cancellationToken);
 
             var user = accounts.SingleOrDefault();
-            if (user is null)
+            if (user is null || user.IsRegistrationPending != (enrollment is not null))
             {
                 return new(ContactChallengeIssueStatus.NotFound);
             }
@@ -80,6 +104,10 @@ public class ContactVerificationService(
 
             await LockDestinationAsync(channel, destination, cancellationToken);
             now = TruncateUtc(clock.GetUtcNow());
+            if (enrollment is not null && now >= enrollment.ExpiresAtUtc)
+            {
+                return new(ContactChallengeIssueStatus.NotFound);
+            }
 
             if (current is not null && now < current.CreatedAtUtc.AddSeconds(
                 ContactVerificationChallenge.ResendCooldownSeconds))
@@ -107,7 +135,7 @@ public class ContactVerificationService(
             };
 
             secret = await users.GenerateUserTokenAsync(
-                user, TokenProvider(channel), TokenPurpose(challenge));
+                user, TokenProvider(channel), TokenPurpose(challenge, registrationId));
 
             // Reject a misconfigured provider rather than submitting an invalid secret.
             if (string.IsNullOrWhiteSpace(secret)
@@ -115,6 +143,11 @@ public class ContactVerificationService(
                     && (secret.Length != 6 || secret.Any(c => c is < '0' or > '9'))))
             {
                 throw new InvalidOperationException("Contact verification token provider is invalid.");
+            }
+
+            if (enrollment is not null && clock.GetUtcNow() >= enrollment.ExpiresAtUtc)
+            {
+                return new(ContactChallengeIssueStatus.NotFound);
             }
 
             if (current is not null)
@@ -154,18 +187,44 @@ public class ContactVerificationService(
             return new(ContactChallengeIssueStatus.DeliveryFailed);
         }
 
-        return new(ContactChallengeIssueStatus.Issued,
-            challenge.Id, challenge.ExpiresAtUtc);
+        // Stored challenge lifetimes retain their schema-defined duration, but a
+        // pending registration cannot use a challenge after the session expires.
+        var expiry = enrollment is not null && enrollment.ExpiresAtUtc < challenge.ExpiresAtUtc
+            ? enrollment.ExpiresAtUtc : challenge.ExpiresAtUtc;
+        return new(ContactChallengeIssueStatus.Issued, challenge.Id, expiry);
     }
 
-    public async Task<ContactChallengeConfirmStatus> ConfirmAsync(
+    public Task<ContactChallengeConfirmStatus> ConfirmAsync(
         Guid userId, Guid challengeId, string? secret,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ConfirmCoreAsync(userId, challengeId, secret, null, null, cancellationToken);
+
+    public Task<ContactChallengeConfirmStatus> ConfirmForRegistrationAsync(
+        Guid registrationId, string? registrationSecret, Guid challengeId, string? secret,
+        CancellationToken cancellationToken = default) =>
+        ConfirmCoreAsync(Guid.Empty, challengeId, secret, registrationId, registrationSecret,
+            cancellationToken);
+
+    private async Task<ContactChallengeConfirmStatus> ConfirmCoreAsync(
+        Guid userId, Guid challengeId, string? secret, Guid? registrationId,
+        string? registrationSecret, CancellationToken cancellationToken)
     {
         await using var transaction = await database.Database.BeginTransactionAsync(
             IsolationLevel.ReadCommitted, cancellationToken);
 
-        // Same account-first lock order as issuance.
+        RegistrationSessionSnapshot? enrollment = null;
+        if (registrationId is Guid id)
+        {
+            enrollment = await LockEnrollmentAsync(id, registrationSecret, cancellationToken);
+            if (enrollment is null)
+            {
+                return ContactChallengeConfirmStatus.NotFound;
+            }
+
+            userId = enrollment.UserId;
+        }
+
+        // Same lock ordering as issuance.
         var accounts = await database.Users.FromSqlInterpolated(
             $"""
             SELECT * FROM "AspNetUsers"
@@ -181,6 +240,10 @@ public class ContactVerificationService(
 
         // Refresh any tracked account values while the account lock is held.
         await database.Entry(user).ReloadAsync(cancellationToken);
+        if (user.IsRegistrationPending != (enrollment is not null))
+        {
+            return ContactChallengeConfirmStatus.NotFound;
+        }
 
         var challenges = await database.ContactVerificationChallenges.FromSqlInterpolated(
             $"""
@@ -222,6 +285,10 @@ public class ContactVerificationService(
         // Take the same destination lock used in issuance before reading shared budgets.
         await LockDestinationAsync(challenge.Channel, challenge.Destination, cancellationToken);
         now = TruncateUtc(clock.GetUtcNow());
+        if (enrollment is not null && now >= enrollment.ExpiresAtUtc)
+        {
+            return ContactChallengeConfirmStatus.NotFound;
+        }
         if (now < challenge.CreatedAtUtc || now >= challenge.ExpiresAtUtc)
         {
             return ContactChallengeConfirmStatus.Unavailable;
@@ -242,7 +309,12 @@ public class ContactVerificationService(
                 || (secret.Length == 6 && secret.All(character => character is >= '0' and <= '9')));
 
         var verified = validShape && await users.VerifyUserTokenAsync(
-            user, TokenProvider(challenge.Channel), TokenPurpose(challenge), secret!);
+            user, TokenProvider(challenge.Channel), TokenPurpose(challenge, registrationId), secret!);
+
+        if (enrollment is not null && clock.GetUtcNow() >= enrollment.ExpiresAtUtc)
+        {
+            return ContactChallengeConfirmStatus.NotFound;
+        }
 
         if (!verified)
         {
@@ -284,6 +356,10 @@ public class ContactVerificationService(
         // The contact lock may have waited. Recheck the deadline before consumption.
         now = clock.GetUtcNow();
         now = now.AddTicks(-(now.Ticks % 10));
+        if (enrollment is not null && now >= enrollment.ExpiresAtUtc)
+        {
+            return ContactChallengeConfirmStatus.NotFound;
+        }
         if (now < challenge.CreatedAtUtc || now >= challenge.ExpiresAtUtc)
         {
             return ContactChallengeConfirmStatus.Unavailable;
@@ -338,6 +414,16 @@ public class ContactVerificationService(
         await database.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return ContactChallengeConfirmStatus.Confirmed;
+    }
+
+    private Task<RegistrationSessionSnapshot?> LockEnrollmentAsync(
+        Guid registrationId, string? registrationSecret, CancellationToken cancellationToken)
+    {
+        // The verification operation owns the transaction; the validator must
+        // participate in it so authorization cannot change before the write.
+        var registrations = new InvitationRegistrationService(database, users, normalizer, clock);
+        return registrations.LockValidatedSessionAsync(
+            registrationId, registrationSecret, cancellationToken);
     }
 
     private static DateTimeOffset TruncateUtc(DateTimeOffset timestamp)
@@ -464,12 +550,14 @@ public class ContactVerificationService(
     // Domain-separate these tokens from password reset, registration, MFA and
     // other contact changes. Hash the comparison value rather than putting the
     // raw contact into the purpose string. No secret is persisted.
-    private static string TokenPurpose(ContactVerificationChallenge challenge)
+    private static string TokenPurpose(ContactVerificationChallenge challenge, Guid? registrationId)
     {
         var destinationHash = Convert.ToHexString(SHA256.HashData(
             Encoding.UTF8.GetBytes(challenge.Destination)));
 
-        return $"rooted-hearths:verify-current-contact:v1:{challenge.Id:N}:{challenge.Channel}:{destinationHash}";
+        return registrationId is Guid id
+            ? $"rooted-hearths:verify-enrollment-contact:v1:{id:N}:{challenge.Id:N}:{challenge.Channel}:{destinationHash}"
+            : $"rooted-hearths:verify-current-contact:v1:{challenge.Id:N}:{challenge.Channel}:{destinationHash}";
     }
 }
 

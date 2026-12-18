@@ -2949,4 +2949,231 @@ public class AuthenticationIntegrationTests
         }
     }
 
+
+    private static async Task<ContactChallengeIssueResult> IssueEnrollmentChallengeAsync(
+        WebApplicationFactory<Program> factory, Guid registrationId, string? registrationSecret,
+        ContactVerificationChannel channel, VerificationDelivery delivery, VerificationClock clock)
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        var provider = scope.ServiceProvider;
+        var service = new ContactVerificationService(
+            provider.GetRequiredService<RootedHearthsDbContext>(),
+            provider.GetRequiredService<UserManager<ApplicationUser>>(),
+            provider.GetRequiredService<ILookupNormalizer>(), delivery, clock);
+        return await service.IssueForRegistrationAsync(registrationId, registrationSecret, channel);
+    }
+
+    private static async Task<ContactChallengeConfirmStatus> ConfirmEnrollmentChallengeAsync(
+        WebApplicationFactory<Program> factory, Guid registrationId, string? registrationSecret,
+        Guid challengeId, string? code, VerificationClock clock)
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        var provider = scope.ServiceProvider;
+        var service = new ContactVerificationService(
+            provider.GetRequiredService<RootedHearthsDbContext>(),
+            provider.GetRequiredService<UserManager<ApplicationUser>>(),
+            provider.GetRequiredService<ILookupNormalizer>(), new VerificationDelivery(), clock);
+        return await service.ConfirmForRegistrationAsync(
+            registrationId, registrationSecret, challengeId, code);
+    }
+
+    [Fact]
+    public async Task EnrollmentVerification_BothChannelsRequireCapabilityAndDoNotActivateAccount()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        using var client = factory.CreateClient();
+        var ownerEmail = await CreateTestUserAsync(factory);
+        var email = $"enrollment-verification-{Guid.NewGuid():N}@example.test";
+        var otherEmail = $"enrollment-verification-{Guid.NewGuid():N}@example.test";
+        const string phone = "+12025550131";
+        var delivery = new VerificationDelivery();
+
+        try
+        {
+            var csrf = await LoginForInvitationAsync(client, ownerEmail);
+            var household = await CreateInvitationTestHouseholdAsync(
+                client, csrf, "Enrollment Verification Test");
+            var path = $"/api/households/{household.Id}/invitations";
+            var invite = await CreateInvitationAsync(client, csrf, path,
+                new { Email = email, PhoneNumber = phone });
+            var anotherInvite = await CreateInvitationAsync(client, csrf, path,
+                new { Email = otherEmail, PhoneNumber = "+12025550132" });
+
+            var capability = Assert.IsType<RegistrationCapability>(
+                (await BeginTestRegistrationAsync(factory, invite.Token, email, phone)).Capability);
+            var other = Assert.IsType<RegistrationCapability>(
+                (await BeginTestRegistrationAsync(factory, anotherInvite.Token,
+                    otherEmail, "+12025550132")).Capability);
+            var clock = new VerificationClock { Now = DateTimeOffset.UtcNow };
+            var snapshot = Assert.IsType<RegistrationSessionSnapshot>(
+                await ValidateTestRegistrationAsync(factory, capability.RegistrationId, capability.Secret));
+
+            foreach (var channel in new[] { ContactVerificationChannel.Email, ContactVerificationChannel.Phone })
+            {
+                Assert.Equal(ContactChallengeIssueStatus.NotFound,
+                    (await IssueTestChallengeAsync(factory, snapshot.UserId, channel, delivery, clock)).Status);
+
+                Assert.Equal(ContactChallengeIssueStatus.NotFound,
+                    (await IssueEnrollmentChallengeAsync(factory, capability.RegistrationId,
+                        other.Secret, channel, delivery, clock)).Status);
+                Assert.Equal(ContactChallengeIssueStatus.NotFound,
+                    (await IssueEnrollmentChallengeAsync(factory, capability.RegistrationId,
+                        invite.Token, channel, delivery, clock)).Status);
+
+                var issued = await IssueEnrollmentChallengeAsync(factory, capability.RegistrationId,
+                    capability.Secret, channel, delivery, clock);
+                Assert.Equal(ContactChallengeIssueStatus.Issued, issued.Status);
+                var message = Assert.Single(delivery.Sent, item => item.Channel == channel);
+                Assert.Equal(issued.ChallengeId, message.Id);
+                Assert.Equal(channel == ContactVerificationChannel.Email ? email : phone,
+                    message.Destination);
+
+                Assert.Equal(ContactChallengeConfirmStatus.NotFound,
+                    await ConfirmTestChallengeAsync(factory, snapshot.UserId, message.Id, message.Secret, clock));
+                Assert.Equal(ContactChallengeConfirmStatus.NotFound,
+                    await ConfirmEnrollmentChallengeAsync(factory, capability.RegistrationId,
+                        other.Secret, message.Id, message.Secret, clock));
+                Assert.Equal(ContactChallengeConfirmStatus.NotFound,
+                    await ConfirmEnrollmentChallengeAsync(factory, other.RegistrationId,
+                        other.Secret, message.Id, message.Secret, clock));
+
+                await using (var scope = factory.Services.CreateAsyncScope())
+                {
+                    var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+                    var challenge = await database.ContactVerificationChallenges.AsNoTracking()
+                        .SingleAsync(item => item.Id == message.Id);
+                    Assert.Equal(0, challenge.FailedAttempts);
+                    Assert.Null(challenge.ConsumedAtUtc);
+                }
+
+                Assert.Equal(ContactChallengeConfirmStatus.Confirmed,
+                    await ConfirmEnrollmentChallengeAsync(factory, capability.RegistrationId,
+                        capability.Secret, message.Id, message.Secret, clock));
+                Assert.Equal(ContactChallengeConfirmStatus.Unavailable,
+                    await ConfirmEnrollmentChallengeAsync(factory, capability.RegistrationId,
+                        capability.Secret, message.Id, message.Secret, clock));
+            }
+
+            Assert.Equal(2, delivery.Sent.Count);
+            var verified = Assert.IsType<RegistrationSessionSnapshot>(
+                await ValidateTestRegistrationAsync(factory, capability.RegistrationId, capability.Secret));
+            Assert.True(verified.EmailConfirmed);
+            Assert.True(verified.PhoneConfirmed);
+
+            await using var finalScope = factory.Services.CreateAsyncScope();
+            var db = finalScope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var user = await db.Users.SingleAsync(item => item.Id == snapshot.UserId);
+            Assert.True(user.IsRegistrationPending);
+            Assert.Null(user.PasswordHash);
+            Assert.False(await db.HouseholdMemberships.AnyAsync(item => item.UserId == user.Id));
+            var signIn = finalScope.ServiceProvider.GetRequiredService<SignInManager<ApplicationUser>>();
+            Assert.False(await signIn.CanSignInAsync(user));
+            Assert.Equal(2, await db.ContactVerificationAuditEvents.CountAsync(item =>
+                item.UserId == user.Id && item.Action == ContactVerificationAuditAction.ContactConfirmed));
+        }
+        finally
+        {
+            await DeleteTestUserAsync(factory, email);
+            await DeleteTestUserAsync(factory, otherEmail);
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, ownerEmail);
+        }
+    }
+
+    [Theory]
+    [InlineData("Revoked")]
+    [InlineData("Expired")]
+    [InlineData("Cancelled")]
+    [InlineData("IssuerRevoked")]
+    public async Task EnrollmentVerification_InvalidatedSessionCannotIssueOrConsumeChallenge(string state)
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        using var client = factory.CreateClient();
+        var ownerEmail = await CreateTestUserAsync(factory);
+        var email = $"enrollment-verification-{Guid.NewGuid():N}@example.test";
+        const string phone = "+12025550133";
+        var delivery = new VerificationDelivery();
+
+        try
+        {
+            var csrf = await LoginForInvitationAsync(client, ownerEmail);
+            var household = await CreateInvitationTestHouseholdAsync(
+                client, csrf, "Enrollment Verification Invalidation Test");
+            var path = $"/api/households/{household.Id}/invitations";
+            var invite = await CreateInvitationAsync(client, csrf, path,
+                new { Email = email, LifetimeHours = 1 });
+            var capability = Assert.IsType<RegistrationCapability>(
+                (await BeginTestRegistrationAsync(factory, invite.Token, email, phone)).Capability);
+            var clock = new VerificationClock
+            {
+                Now = state == "Expired" ? capability.ExpiresAtUtc.AddMinutes(-1) : DateTimeOffset.UtcNow
+            };
+            var issued = await IssueEnrollmentChallengeAsync(factory, capability.RegistrationId,
+                capability.Secret, ContactVerificationChannel.Email, delivery, clock);
+            Assert.Equal(ContactChallengeIssueStatus.Issued, issued.Status);
+            var message = Assert.Single(delivery.Sent);
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var registration = await database.PendingRegistrations.AsNoTracking()
+                .SingleAsync(item => item.Id == capability.RegistrationId);
+
+            switch (state)
+            {
+                case "Revoked":
+                    using (var response = await SendApiRequestAsync(client, HttpMethod.Post,
+                        $"{path}/{invite.Invitation.Id}/revoke", csrf))
+                    {
+                        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+                    }
+                    break;
+                case "Expired":
+                    Assert.Equal(capability.ExpiresAtUtc, issued.ExpiresAtUtc);
+                    clock.Now = capability.ExpiresAtUtc;
+                    break;
+                case "Cancelled":
+                    await database.PendingRegistrations.Where(item => item.Id == registration.Id)
+                        .ExecuteUpdateAsync(setters => setters
+                            .SetProperty(item => item.CancelledAtUtc, (DateTimeOffset?)registration.CreatedAtUtc)
+                            .SetProperty(item => item.SessionTokenHash, (string?)null));
+                    break;
+                case "IssuerRevoked":
+                    var ownerId = await database.Users.Where(item => item.Email == ownerEmail)
+                        .Select(item => item.Id).SingleAsync();
+                    await database.HouseholdMemberships.Where(item =>
+                        item.HouseholdId == household.Id && item.UserId == ownerId)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(
+                            item => item.Status, MembershipStatus.Revoked));
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(state));
+            }
+
+            Assert.Equal(ContactChallengeIssueStatus.NotFound,
+                (await IssueEnrollmentChallengeAsync(factory, capability.RegistrationId,
+                    capability.Secret, ContactVerificationChannel.Phone, delivery, clock)).Status);
+            Assert.Equal(ContactChallengeConfirmStatus.NotFound,
+                await ConfirmEnrollmentChallengeAsync(factory, capability.RegistrationId,
+                    capability.Secret, message.Id, message.Secret, clock));
+            Assert.Single(delivery.Sent);
+
+            var challenge = await database.ContactVerificationChallenges.AsNoTracking()
+                .SingleAsync(item => item.Id == message.Id);
+            Assert.Null(challenge.ConsumedAtUtc);
+            Assert.Equal(0, challenge.FailedAttempts);
+            var user = await database.Users.AsNoTracking()
+                .SingleAsync(item => item.Id == registration.UserId);
+            Assert.False(user.EmailConfirmed);
+            Assert.False(user.PhoneNumberConfirmed);
+        }
+        finally
+        {
+            await DeleteTestUserAsync(factory, email);
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, ownerEmail);
+        }
+    }
+
 }
