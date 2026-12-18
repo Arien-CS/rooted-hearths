@@ -73,6 +73,9 @@ public class DatabaseIntegrationTests
         Assert.Contains(migrations, migration =>
             migration.EndsWith("_AddContactVerificationChallenges"));
 
+        Assert.Contains(migrations, migration =>
+            migration.EndsWith("_AddContactVerificationSafeguards"));
+
         Assert.Empty(
             await context.Database.GetPendingMigrationsAsync());
     }
@@ -871,5 +874,131 @@ public async Task DeletingReferencedRecords_IsRejected(
 
         Assert.False(await context.ContactVerificationChallenges
             .AnyAsync(item => item.UserId == userId));
+    }
+
+    private static ApplicationUser ContactClaimUser(
+        string email, string phone, bool emailConfirmed, bool phoneConfirmed) => new()
+    {
+        Id = Guid.NewGuid(),
+        DisplayName = "Contact Claim Test User",
+        Email = email,
+        NormalizedEmail = email.ToUpperInvariant(),
+        PhoneNumber = phone,
+        EmailConfirmed = emailConfirmed,
+        PhoneNumberConfirmed = phoneConfirmed
+    };
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task VerifiedContacts_RejectDuplicateConfirmedClaims(bool emailChannel)
+    {
+        await using var context = await CreateContextAsync();
+        await using var transaction = await context.Database.BeginTransactionAsync();
+
+        var firstEmail = $"claim-{Guid.NewGuid():N}@example.test";
+        var secondEmail = emailChannel ? firstEmail : $"claim-{Guid.NewGuid():N}@example.test";
+        var firstPhone = "+15551234567";
+        var secondPhone = emailChannel ? "+15551234568" : firstPhone;
+
+        context.Users.Add(ContactClaimUser(
+            firstEmail, firstPhone, emailChannel, !emailChannel));
+        await context.SaveChangesAsync();
+
+        context.Users.Add(ContactClaimUser(
+            secondEmail, secondPhone, emailChannel, !emailChannel));
+
+        await AssertInvitationConstraintAsync(context, PostgresErrorCodes.UniqueViolation);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task VerifiedContacts_UnverifiedClaimDoesNotReserveContact(bool emailChannel)
+    {
+        await using var context = await CreateContextAsync();
+        await using var transaction = await context.Database.BeginTransactionAsync();
+
+        var email = $"claim-{Guid.NewGuid():N}@example.test";
+        var phone = "+15551234567";
+        var unverified = ContactClaimUser(email, phone, false, false);
+        var verified = ContactClaimUser(
+            emailChannel ? email : $"claim-{Guid.NewGuid():N}@example.test",
+            emailChannel ? "+15551234568" : phone,
+            emailChannel, !emailChannel);
+
+        context.Users.AddRange(unverified, verified);
+        await context.SaveChangesAsync();
+
+        // An unverified account cannot elevate its existing claim while
+        // another account owns the verified value.
+        if (emailChannel)
+        {
+            unverified.EmailConfirmed = true;
+        }
+        else
+        {
+            unverified.PhoneNumberConfirmed = true;
+        }
+
+        await AssertInvitationConstraintAsync(context, PostgresErrorCodes.UniqueViolation);
+    }
+
+    [Fact]
+    public async Task VerifiedContacts_DistinctConfirmedContactsAreAllowed()
+    {
+        await using var context = await CreateContextAsync();
+        await using var transaction = await context.Database.BeginTransactionAsync();
+
+        var first = ContactClaimUser($"claim-{Guid.NewGuid():N}@example.test", "+15551234567", true, true);
+        var second = ContactClaimUser($"claim-{Guid.NewGuid():N}@example.test", "+15551234568", true, true);
+        context.Users.AddRange(first, second);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var stored = await context.Users.Where(user => user.Id == first.Id || user.Id == second.Id)
+            .ToListAsync();
+        Assert.Equal(2, stored.Count);
+        Assert.All(stored, user =>
+        {
+            Assert.True(user.EmailConfirmed);
+            Assert.True(user.PhoneNumberConfirmed);
+        });
+    }
+
+    [Theory]
+    [InlineData(null, "RECIPIENT@EXAMPLE.TEST")]
+    [InlineData("recipient@example.test", null)]
+    [InlineData("   ", "RECIPIENT@EXAMPLE.TEST")]
+    [InlineData("recipient@example.test", "   ")]
+    public async Task VerifiedContacts_RejectMissingOrBlankConfirmedEmail(
+        string? email, string? normalized)
+    {
+        await using var context = await CreateContextAsync();
+        await using var transaction = await context.Database.BeginTransactionAsync();
+
+        var user = ContactClaimUser("recipient@example.test", "+15551234567", true, false);
+        user.Email = email;
+        user.NormalizedEmail = normalized;
+        context.Users.Add(user);
+        await AssertInvitationConstraintAsync(context, PostgresErrorCodes.CheckViolation);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("15551234567")]
+    [InlineData("+1 555 123 4567")]
+    [InlineData("+05551234567")]
+    [InlineData("+1234567890123456")]
+    public async Task VerifiedContacts_RejectMissingOrMalformedConfirmedPhone(string? phone)
+    {
+        await using var context = await CreateContextAsync();
+        await using var transaction = await context.Database.BeginTransactionAsync();
+
+        var user = ContactClaimUser("recipient@example.test", "+15551234567", false, true);
+        user.PhoneNumber = phone;
+        context.Users.Add(user);
+        await AssertInvitationConstraintAsync(context, PostgresErrorCodes.CheckViolation);
     }
 }

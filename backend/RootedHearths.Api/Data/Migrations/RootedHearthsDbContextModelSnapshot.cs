@@ -383,7 +383,67 @@ namespace RootedHearths.Api.Data.Migrations
                         .IsUnique()
                         .HasDatabaseName("UserNameIndex");
 
-                    b.ToTable("AspNetUsers", (string)null);
+                    b.HasIndex(new[] { "NormalizedEmail" }, "VerifiedEmailIndex")
+                        .IsUnique()
+                        .HasDatabaseName("UX_AspNetUsers_VerifiedEmail")
+                        .HasFilter("\"EmailConfirmed\" = TRUE");
+
+                    b.HasIndex(new[] { "PhoneNumber" }, "VerifiedPhoneIndex")
+                        .IsUnique()
+                        .HasDatabaseName("UX_AspNetUsers_VerifiedPhone")
+                        .HasFilter("\"PhoneNumberConfirmed\" = TRUE");
+
+                    b.ToTable("AspNetUsers", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_user_verified_email", "NOT \"EmailConfirmed\" OR\r\n(\"Email\" IS NOT NULL AND \"Email\" ~ '[^[:space:]]'\r\nAND \"NormalizedEmail\" IS NOT NULL\r\nAND \"NormalizedEmail\" ~ '[^[:space:]]')");
+
+                            t.HasCheckConstraint("ck_user_verified_phone", "NOT \"PhoneNumberConfirmed\" OR\r\n(\"PhoneNumber\" IS NOT NULL\r\nAND \"PhoneNumber\" ~ '^[+][1-9][0-9]{1,14}$')");
+                        });
+                });
+
+            modelBuilder.Entity("RootedHearths.Api.Identity.ContactVerificationAuditEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)")
+                        .HasColumnName("action");
+
+                    b.Property<Guid>("ChallengeId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("challenge_id");
+
+                    b.Property<string>("Channel")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("channel");
+
+                    b.Property<DateTimeOffset>("OccurredAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("occurred_at_utc");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OccurredAtUtc");
+
+                    b.HasIndex("UserId", "OccurredAtUtc");
+
+                    b.ToTable("contact_verification_audit_events", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_contact_audit_action", "action IN ('ChallengeIssued', 'FailedConfirmation', 'ContactConfirmed')");
+
+                            t.HasCheckConstraint("ck_contact_audit_channel", "channel IN ('Email', 'Phone')");
+                        });
                 });
 
             modelBuilder.Entity("RootedHearths.Api.Identity.ContactVerificationChallenge", b =>
@@ -449,6 +509,49 @@ namespace RootedHearths.Api.Data.Migrations
                             t.HasCheckConstraint("ck_contact_challenge_expiry", "(channel = 'Email' AND expires_at_utc = created_at_utc + INTERVAL '30 minutes')\r\nOR (channel = 'Phone' AND expires_at_utc = created_at_utc + INTERVAL '5 minutes')");
 
                             t.HasCheckConstraint("ck_contact_challenge_revocation", "revoked_at_utc IS NULL OR revoked_at_utc >= created_at_utc");
+                        });
+                });
+
+            modelBuilder.Entity("RootedHearths.Api.Identity.ContactVerificationRateLimit", b =>
+                {
+                    b.Property<string>("Scope")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("scope");
+
+                    b.Property<string>("ScopeKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("scope_key");
+
+                    b.Property<string>("Channel")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("channel");
+
+                    b.Property<int>("FailedCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("failed_count");
+
+                    b.Property<int>("IssuedCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("issued_count");
+
+                    b.Property<DateTimeOffset>("WindowStartUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("window_start_utc");
+
+                    b.HasKey("Scope", "ScopeKey", "Channel");
+
+                    b.HasIndex("WindowStartUtc");
+
+                    b.ToTable("contact_verification_rate_limits", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_contact_rate_channel", "channel IN ('Email', 'Phone')");
+
+                            t.HasCheckConstraint("ck_contact_rate_counts", "issued_count BETWEEN 0 AND 5 AND failed_count BETWEEN 0 AND 10");
+
+                            t.HasCheckConstraint("ck_contact_rate_scope", "(scope = 'Account' AND scope_key ~ '^[0-9a-f]{32}$')\r\nOR (scope = 'Destination' AND scope_key ~ '^[0-9A-F]{64}$')");
                         });
                 });
 
@@ -547,6 +650,15 @@ namespace RootedHearths.Api.Data.Migrations
                     b.Navigation("Household");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("RootedHearths.Api.Identity.ContactVerificationAuditEvent", b =>
+                {
+                    b.HasOne("RootedHearths.Api.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("RootedHearths.Api.Identity.ContactVerificationChallenge", b =>

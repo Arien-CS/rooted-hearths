@@ -26,6 +26,12 @@ public class RootedHearthsDbContext
     public DbSet<ContactVerificationChallenge> ContactVerificationChallenges
         => Set<ContactVerificationChallenge>();
 
+    public DbSet<ContactVerificationRateLimit> ContactVerificationRateLimits
+        => Set<ContactVerificationRateLimit>();
+
+    public DbSet<ContactVerificationAuditEvent> ContactVerificationAuditEvents
+        => Set<ContactVerificationAuditEvent>();
+
     protected override void OnModelCreating(
         ModelBuilder builder)
     {
@@ -36,6 +42,88 @@ public class RootedHearthsDbContext
             entity.Property(user => user.DisplayName)
                 .IsRequired()
                 .HasMaxLength(100);
+
+            entity.ToTable("AspNetUsers", table =>
+            {
+                table.HasCheckConstraint(
+                    "ck_user_verified_email",
+                    """
+                    NOT "EmailConfirmed" OR
+                    ("Email" IS NOT NULL AND "Email" ~ '[^[:space:]]'
+                    AND "NormalizedEmail" IS NOT NULL
+                    AND "NormalizedEmail" ~ '[^[:space:]]')
+                    """);
+
+                table.HasCheckConstraint(
+                    "ck_user_verified_phone",
+                    """
+                    NOT "PhoneNumberConfirmed" OR
+                    ("PhoneNumber" IS NOT NULL
+                    AND "PhoneNumber" ~ '^[+][1-9][0-9]{1,14}$')
+                    """);
+            });
+
+            // Keep Identity's existing non-unique EmailIndex for account lookup.
+            // These separate indexes reserve contacts only for verified accounts.
+            entity.HasIndex(user => user.NormalizedEmail, "VerifiedEmailIndex")
+                .HasDatabaseName("UX_AspNetUsers_VerifiedEmail")
+                .IsUnique()
+                .HasFilter("\"EmailConfirmed\" = TRUE");
+
+            entity.HasIndex(user => user.PhoneNumber, "VerifiedPhoneIndex")
+                .HasDatabaseName("UX_AspNetUsers_VerifiedPhone")
+                .IsUnique()
+                .HasFilter("\"PhoneNumberConfirmed\" = TRUE");
+        });
+
+        builder.Entity<ContactVerificationRateLimit>(entity =>
+        {
+            entity.ToTable("contact_verification_rate_limits", table =>
+            {
+                table.HasCheckConstraint("ck_contact_rate_scope",
+                    """
+                    (scope = 'Account' AND scope_key ~ '^[0-9a-f]{32}$')
+                    OR (scope = 'Destination' AND scope_key ~ '^[0-9A-F]{64}$')
+                    """);
+                table.HasCheckConstraint("ck_contact_rate_channel",
+                    "channel IN ('Email', 'Phone')");
+                table.HasCheckConstraint("ck_contact_rate_counts",
+                    "issued_count BETWEEN 0 AND 5 AND failed_count BETWEEN 0 AND 10");
+            });
+            entity.HasKey(item => new { item.Scope, item.ScopeKey, item.Channel });
+            entity.Property(item => item.Scope).HasColumnName("scope")
+                .HasConversion<string>().HasMaxLength(16);
+            entity.Property(item => item.ScopeKey).HasColumnName("scope_key").HasMaxLength(64);
+            entity.Property(item => item.Channel).HasColumnName("channel")
+                .HasConversion<string>().HasMaxLength(10);
+            entity.Property(item => item.WindowStartUtc).HasColumnName("window_start_utc");
+            entity.Property(item => item.IssuedCount).HasColumnName("issued_count");
+            entity.Property(item => item.FailedCount).HasColumnName("failed_count");
+            entity.HasIndex(item => item.WindowStartUtc);
+        });
+
+        builder.Entity<ContactVerificationAuditEvent>(entity =>
+        {
+            entity.ToTable("contact_verification_audit_events", table =>
+            {
+                table.HasCheckConstraint("ck_contact_audit_channel",
+                    "channel IN ('Email', 'Phone')");
+                table.HasCheckConstraint("ck_contact_audit_action",
+                    "action IN ('ChallengeIssued', 'FailedConfirmation', 'ContactConfirmed')");
+            });
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Id).HasColumnName("id");
+            entity.Property(item => item.UserId).HasColumnName("user_id");
+            entity.Property(item => item.ChallengeId).HasColumnName("challenge_id");
+            entity.Property(item => item.Channel).HasColumnName("channel")
+                .HasConversion<string>().HasMaxLength(10);
+            entity.Property(item => item.Action).HasColumnName("action")
+                .HasConversion<string>().HasMaxLength(24);
+            entity.Property(item => item.OccurredAtUtc).HasColumnName("occurred_at_utc");
+            entity.HasIndex(item => new { item.UserId, item.OccurredAtUtc });
+            entity.HasIndex(item => item.OccurredAtUtc);
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(item => item.UserId)
+                .IsRequired().OnDelete(DeleteBehavior.Cascade);
         });
 
         builder.Entity<ContactVerificationChallenge>(entity =>

@@ -103,6 +103,29 @@ public class AuthenticationIntegrationTests
 
         if (user is not null)
         {
+            // Rate-limit rows deliberately outlive individual challenges. Remove
+            // only this fixture's known account and destination keys during cleanup.
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var destinations = await database.ContactVerificationChallenges
+                .Where(item => item.UserId == user.Id)
+                .Select(item => item.Destination)
+                .ToListAsync();
+            if (user.NormalizedEmail is not null)
+            {
+                destinations.Add(user.NormalizedEmail);
+            }
+            if (user.PhoneNumber is not null)
+            {
+                destinations.Add(user.PhoneNumber);
+            }
+            var keys = destinations.Select(destination => Convert.ToHexString(
+                SHA256.HashData(Encoding.UTF8.GetBytes(destination)))).Distinct().ToArray();
+            var accountKey = user.Id.ToString("N");
+            await database.ContactVerificationRateLimits.Where(item =>
+                (item.Scope == ContactVerificationLimitScope.Account && item.ScopeKey == accountKey)
+                || (item.Scope == ContactVerificationLimitScope.Destination && keys.Contains(item.ScopeKey)))
+                .ExecuteDeleteAsync();
+
             var result = await manager.DeleteAsync(user);
 
             Assert.True(result.Succeeded);
@@ -1909,6 +1932,11 @@ public class AuthenticationIntegrationTests
                 .Where(item => item.UserId == userId).ToListAsync();
             Assert.Equal(2, rows.Count);
             Assert.All(rows, row => Assert.Equal(clock.Now, row.ConsumedAtUtc));
+            var events = await database.ContactVerificationAuditEvents
+                .Where(item => item.UserId == userId).ToListAsync();
+            Assert.Equal(4, events.Count);
+            Assert.Equal(2, events.Count(item => item.Action == ContactVerificationAuditAction.ChallengeIssued));
+            Assert.Equal(2, events.Count(item => item.Action == ContactVerificationAuditAction.ContactConfirmed));
         }
         finally
         {
@@ -2206,6 +2234,156 @@ public class AuthenticationIntegrationTests
             var record = await verifyDb.ContactVerificationChallenges.SingleAsync(item => item.Id == message.Id);
             Assert.Null(record.ConsumedAtUtc);
             Assert.Equal(0, record.FailedAttempts);
+        }
+        finally
+        {
+            await DeleteTestUserAsync(factory, email);
+        }
+    }
+
+    [Fact]
+    public async Task ContactVerification_AccountIssuanceLimitPersistsAcrossResendsAndScopes()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        var email = await CreateTestUserAsync(factory);
+
+        try
+        {
+            var userId = await SetTestContactsAsync(factory, email);
+            var clock = new VerificationClock();
+            clock.Now = new DateTimeOffset(clock.Now.Year, clock.Now.Month,
+                clock.Now.Day, clock.Now.Hour, 0, 0, TimeSpan.Zero);
+            var delivery = new VerificationDelivery();
+
+            for (var i = 0; i < ContactVerificationRateLimit.MaximumIssuancesPerHour; i++)
+            {
+                var issued = await IssueTestChallengeAsync(factory, userId,
+                    ContactVerificationChannel.Email, delivery, clock);
+                Assert.Equal(ContactChallengeIssueStatus.Issued, issued.Status);
+                clock.Now = clock.Now.AddSeconds(60);
+            }
+
+            var limited = await IssueTestChallengeAsync(factory, userId,
+                ContactVerificationChannel.Email, delivery, clock);
+            Assert.Equal(ContactChallengeIssueStatus.RateLimited, limited.Status);
+            Assert.Equal(5, delivery.Sent.Count);
+
+            await using (var scope = factory.Services.CreateAsyncScope())
+            {
+                var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+                var accountKey = userId.ToString("N");
+                var destinationKey = Convert.ToHexString(SHA256.HashData(
+                    Encoding.UTF8.GetBytes(email.ToUpperInvariant())));
+                var rates = await database.ContactVerificationRateLimits.AsNoTracking()
+                    .Where(item => item.Channel == ContactVerificationChannel.Email
+                        && ((item.Scope == ContactVerificationLimitScope.Account && item.ScopeKey == accountKey)
+                            || (item.Scope == ContactVerificationLimitScope.Destination && item.ScopeKey == destinationKey)))
+                    .ToListAsync();
+                Assert.Equal(2, rates.Count);
+                Assert.All(rates, item => Assert.Equal(5, item.IssuedCount));
+                Assert.Equal(5, await database.ContactVerificationAuditEvents.CountAsync(
+                    item => item.UserId == userId
+                        && item.Action == ContactVerificationAuditAction.ChallengeIssued));
+            }
+
+            clock.Now = clock.Now.AddMinutes(55);
+            var nextHour = await IssueTestChallengeAsync(factory, userId,
+                ContactVerificationChannel.Email, delivery, clock);
+            Assert.Equal(ContactChallengeIssueStatus.Issued, nextHour.Status);
+        }
+        finally
+        {
+            await DeleteTestUserAsync(factory, email);
+        }
+    }
+
+    [Fact]
+    public async Task ContactVerification_DestinationLimitAppliesAcrossAccounts()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        var email = await CreateTestUserAsync(factory);
+        var otherEmail = await CreateTestUserAsync(factory);
+
+        try
+        {
+            var userId = await SetTestContactsAsync(factory, email);
+            var otherId = await SetTestContactsAsync(factory, otherEmail);
+            var clock = new VerificationClock();
+            clock.Now = new DateTimeOffset(clock.Now.Year, clock.Now.Month,
+                clock.Now.Day, clock.Now.Hour, 0, 0, TimeSpan.Zero);
+            var delivery = new VerificationDelivery();
+
+            for (var i = 0; i < 5; i++)
+            {
+                Assert.Equal(ContactChallengeIssueStatus.Issued,
+                    (await IssueTestChallengeAsync(factory, userId,
+                        ContactVerificationChannel.Phone, delivery, clock)).Status);
+                clock.Now = clock.Now.AddSeconds(60);
+            }
+
+            Assert.Equal(ContactChallengeIssueStatus.RateLimited,
+                (await IssueTestChallengeAsync(factory, otherId,
+                    ContactVerificationChannel.Phone, delivery, clock)).Status);
+            Assert.Equal(5, delivery.Sent.Count);
+        }
+        finally
+        {
+            await DeleteTestUserAsync(factory, email);
+            await DeleteTestUserAsync(factory, otherEmail);
+        }
+    }
+
+    [Fact]
+    public async Task ContactVerification_FailureBudgetSurvivesResendsAndAuditsAttempts()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        var email = await CreateTestUserAsync(factory);
+
+        try
+        {
+            var userId = await SetTestContactsAsync(factory, email);
+            var clock = new VerificationClock();
+            clock.Now = new DateTimeOffset(clock.Now.Year, clock.Now.Month,
+                clock.Now.Day, clock.Now.Hour, 0, 0, TimeSpan.Zero);
+            var delivery = new VerificationDelivery();
+
+            for (var cycle = 0; cycle < 2; cycle++)
+            {
+                var issue = await IssueTestChallengeAsync(factory, userId,
+                    ContactVerificationChannel.Phone, delivery, clock);
+                Assert.Equal(ContactChallengeIssueStatus.Issued, issue.Status);
+                var challenge = delivery.Sent[cycle];
+
+                for (var attempt = 0; attempt < 5; attempt++)
+                {
+                    var status = await ConfirmTestChallengeAsync(
+                        factory, userId, challenge.Id, "invalid", clock);
+                    Assert.Equal(attempt == 4 ? ContactChallengeConfirmStatus.AttemptsExhausted
+                        : ContactChallengeConfirmStatus.InvalidSecret, status);
+                }
+
+                clock.Now = clock.Now.AddSeconds(60);
+            }
+
+            Assert.Equal(ContactChallengeIssueStatus.RateLimited,
+                (await IssueTestChallengeAsync(factory, userId,
+                    ContactVerificationChannel.Phone, delivery, clock)).Status);
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var accountKey = userId.ToString("N");
+            var accountRate = await database.ContactVerificationRateLimits.SingleAsync(item =>
+                item.Scope == ContactVerificationLimitScope.Account
+                && item.ScopeKey == accountKey
+                && item.Channel == ContactVerificationChannel.Phone);
+            Assert.Equal(10, accountRate.FailedCount);
+            Assert.Equal(10, await database.ContactVerificationAuditEvents.CountAsync(item =>
+                item.UserId == userId && item.Action == ContactVerificationAuditAction.FailedConfirmation));
+            Assert.Equal(2, await database.ContactVerificationAuditEvents.CountAsync(item =>
+                item.UserId == userId && item.Action == ContactVerificationAuditAction.ChallengeIssued));
         }
         finally
         {

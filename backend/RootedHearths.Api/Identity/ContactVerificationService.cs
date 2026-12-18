@@ -4,6 +4,7 @@ using System.Text;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using RootedHearths.Api.Data;
+using Npgsql;
 
 namespace RootedHearths.Api.Identity;
 
@@ -77,6 +78,23 @@ public class ContactVerificationService(
                 return new(ContactChallengeIssueStatus.Cooldown);
             }
 
+            await LockDestinationAsync(channel, destination, cancellationToken);
+            now = TruncateUtc(clock.GetUtcNow());
+
+            if (current is not null && now < current.CreatedAtUtc.AddSeconds(
+                ContactVerificationChallenge.ResendCooldownSeconds))
+            {
+                return new(ContactChallengeIssueStatus.Cooldown);
+            }
+
+            var budget = await ReadBudgetAsync(userId, channel, destination, now, cancellationToken);
+            if (budget is null || budget.Any(item =>
+                item.IssuedCount >= ContactVerificationRateLimit.MaximumIssuancesPerHour
+                || item.FailedCount >= ContactVerificationRateLimit.MaximumFailuresPerHour))
+            {
+                return new(ContactChallengeIssueStatus.RateLimited);
+            }
+
             challenge = new ContactVerificationChallenge
             {
                 UserId = userId,
@@ -108,6 +126,12 @@ public class ContactVerificationService(
             }
 
             database.ContactVerificationChallenges.Add(challenge);
+            foreach (var item in budget)
+            {
+                item.IssuedCount++;
+            }
+            await PersistBudgetAsync(budget, cancellationToken);
+            AddAudit(challenge, ContactVerificationAuditAction.ChallengeIssued, now);
             await database.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
         }
@@ -195,6 +219,22 @@ public class ContactVerificationService(
             return ContactChallengeConfirmStatus.Unavailable;
         }
 
+        // Take the same destination lock used in issuance before reading shared budgets.
+        await LockDestinationAsync(challenge.Channel, challenge.Destination, cancellationToken);
+        now = TruncateUtc(clock.GetUtcNow());
+        if (now < challenge.CreatedAtUtc || now >= challenge.ExpiresAtUtc)
+        {
+            return ContactChallengeConfirmStatus.Unavailable;
+        }
+
+        var budget = await ReadBudgetAsync(
+            userId, challenge.Channel, challenge.Destination, now, cancellationToken);
+        if (budget is null || budget.Any(item =>
+            item.FailedCount >= ContactVerificationRateLimit.MaximumFailuresPerHour))
+        {
+            return ContactChallengeConfirmStatus.RateLimited;
+        }
+
         // Count malformed submissions as failed attempts, without sending oversized
         // input to the token provider. Do not trim or normalize a submitted secret.
         var validShape = secret is { Length: > 0 and <= 4096 }
@@ -212,6 +252,13 @@ public class ContactVerificationService(
                 .ExecuteUpdateAsync(setters => setters
                     .SetProperty(item => item.FailedAttempts, attempts), cancellationToken);
 
+            foreach (var item in budget)
+            {
+                item.FailedCount++;
+            }
+            await PersistBudgetAsync(budget, cancellationToken);
+            AddAudit(challenge, ContactVerificationAuditAction.FailedConfirmation, now);
+            await database.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
 
             return attempts >= ContactVerificationChallenge.MaximumFailedAttempts
@@ -219,14 +266,8 @@ public class ContactVerificationService(
                 : ContactChallengeConfirmStatus.InvalidSecret;
         }
 
-        // Serialize claims of the same contact across different accounts in this
-        // service. Database uniqueness and other contact writers remain release gates.
-        // A hash collision only causes unnecessary serialization, never a match.
-        var contactLock = $"rooted-hearths:confirmed-contact:v1:{challenge.Channel}:{challenge.Destination}";
-        await database.Database.ExecuteSqlInterpolatedAsync(
-            $"SELECT pg_advisory_xact_lock(hashtextextended({contactLock}, 0))",
-            cancellationToken);
-
+        // The destination lock remains held; the partial unique indexes also
+        // protect against writers that do not participate in this lock protocol.
         var duplicate = challenge.Channel == ContactVerificationChannel.Email
             ? await database.Users.AnyAsync(candidate => candidate.Id != userId
                 && candidate.EmailConfirmed && candidate.NormalizedEmail == challenge.Destination,
@@ -260,7 +301,21 @@ public class ContactVerificationService(
         // The scoped UserManager uses the same DbContext and transaction.
         // Leave the security stamp unchanged so confirming one channel does not
         // invalidate an independently issued token for the other channel.
-        var update = await users.UpdateAsync(user);
+        IdentityResult update;
+        try
+        {
+            update = await users.UpdateAsync(user);
+        }
+        catch (DbUpdateException exception) when (
+            exception.InnerException is PostgresException
+            {
+                SqlState: PostgresErrorCodes.UniqueViolation,
+                ConstraintName: "UX_AspNetUsers_VerifiedEmail" or "UX_AspNetUsers_VerifiedPhone"
+            })
+        {
+            database.Entry(user).State = EntityState.Detached;
+            return ContactChallengeConfirmStatus.ContactInUse;
+        }
         if (!update.Succeeded)
         {
             // Do not leave a failed confirmation pending in the change tracker.
@@ -279,8 +334,93 @@ public class ContactVerificationService(
             throw new InvalidOperationException("Verification challenge could not be consumed.");
         }
 
+        AddAudit(challenge, ContactVerificationAuditAction.ContactConfirmed, now);
+        await database.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return ContactChallengeConfirmStatus.Confirmed;
+    }
+
+    private static DateTimeOffset TruncateUtc(DateTimeOffset timestamp)
+    {
+        var utc = timestamp.ToUniversalTime();
+        return utc.AddTicks(-(utc.Ticks % 10));
+    }
+
+    private Task<int> LockDestinationAsync(ContactVerificationChannel channel,
+        string destination, CancellationToken cancellationToken)
+    {
+        var lockKey = $"rooted-hearths:confirmed-contact:v1:{channel}:{destination}";
+        return database.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0))",
+            cancellationToken);
+    }
+
+    private async Task<ContactVerificationRateLimit[]?> ReadBudgetAsync(
+        Guid userId, ContactVerificationChannel channel, string destination,
+        DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        var accountKey = userId.ToString("N");
+        var destinationKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(destination)));
+        var window = new DateTimeOffset(now.Year, now.Month, now.Day, now.Hour, 0, 0, TimeSpan.Zero);
+        var existing = await database.ContactVerificationRateLimits.AsNoTracking()
+            .Where(item => item.Channel == channel
+                && ((item.Scope == ContactVerificationLimitScope.Account && item.ScopeKey == accountKey)
+                    || (item.Scope == ContactVerificationLimitScope.Destination && item.ScopeKey == destinationKey)))
+            .ToListAsync(cancellationToken);
+
+        if (existing.Any(item => item.WindowStartUtc > window))
+        {
+            return null; // Fail closed after a clock rollback.
+        }
+
+        var scopes = new[] {
+            (ContactVerificationLimitScope.Account, accountKey),
+            (ContactVerificationLimitScope.Destination, destinationKey)
+        };
+
+        return scopes.Select(scope => existing.SingleOrDefault(item =>
+                item.Scope == scope.Item1 && item.ScopeKey == scope.Item2
+                && item.WindowStartUtc == window)
+            ?? new ContactVerificationRateLimit
+            {
+                Scope = scope.Item1,
+                ScopeKey = scope.Item2,
+                Channel = channel,
+                WindowStartUtc = window
+            }).ToArray();
+    }
+
+    private async Task PersistBudgetAsync(ContactVerificationRateLimit[] budget,
+        CancellationToken cancellationToken)
+    {
+        // Account row and destination advisory locks cover both budget scopes.
+        foreach (var item in budget)
+        {
+            await database.Database.ExecuteSqlInterpolatedAsync(
+                $"""
+                INSERT INTO contact_verification_rate_limits
+                    (scope, scope_key, channel, window_start_utc, issued_count, failed_count)
+                VALUES ({item.Scope.ToString()}, {item.ScopeKey}, {item.Channel.ToString()},
+                    {item.WindowStartUtc}, {item.IssuedCount}, {item.FailedCount})
+                ON CONFLICT (scope, scope_key, channel) DO UPDATE
+                SET window_start_utc = EXCLUDED.window_start_utc,
+                    issued_count = EXCLUDED.issued_count,
+                    failed_count = EXCLUDED.failed_count
+                """, cancellationToken);
+        }
+    }
+
+    private void AddAudit(ContactVerificationChallenge challenge,
+        ContactVerificationAuditAction action, DateTimeOffset now)
+    {
+        database.ContactVerificationAuditEvents.Add(new ContactVerificationAuditEvent
+        {
+            UserId = challenge.UserId,
+            ChallengeId = challenge.Id,
+            Channel = challenge.Channel,
+            Action = action,
+            OccurredAtUtc = now
+        });
     }
 
     private bool TryGetDestination(ApplicationUser user,
@@ -341,6 +481,7 @@ public enum ContactChallengeIssueStatus
     InvalidContact,
     AlreadyVerified,
     Cooldown,
+    RateLimited,
     DeliveryFailed
 }
 
@@ -357,6 +498,7 @@ public enum ContactChallengeConfirmStatus
     Unavailable,
     InvalidSecret,
     AttemptsExhausted,
+    RateLimited,
     ContactInUse,
     AccountUpdateFailed
 }
