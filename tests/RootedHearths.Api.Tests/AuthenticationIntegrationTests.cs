@@ -2735,4 +2735,218 @@ public class AuthenticationIntegrationTests
             await DeleteTestUserAsync(factory, ownerEmail);
         }
     }
+
+    private static async Task<RegistrationSessionSnapshot?> ValidateTestRegistrationAsync(
+        WebApplicationFactory<Program> factory, Guid registrationId, string? secret,
+        TimeProvider? clock = null)
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        var provider = scope.ServiceProvider;
+        var service = new InvitationRegistrationService(
+            provider.GetRequiredService<RootedHearthsDbContext>(),
+            provider.GetRequiredService<UserManager<ApplicationUser>>(),
+            provider.GetRequiredService<ILookupNormalizer>(), clock ?? TimeProvider.System);
+        return await service.ValidateAsync(registrationId, secret);
+    }
+
+    [Fact]
+    public async Task RegistrationSession_RequiresMatchingCapabilityAndReportsVerificationProgress()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        using var client = factory.CreateClient();
+        var ownerEmail = await CreateTestUserAsync(factory);
+        var email = $"session-{Guid.NewGuid():N}@example.test";
+        const string phone = "+12025550121";
+
+        try
+        {
+            var csrf = await LoginForInvitationAsync(client, ownerEmail);
+            var household = await CreateInvitationTestHouseholdAsync(
+                client, csrf, "Session Validation Test");
+            var invitation = await CreateInvitationAsync(client, csrf,
+                $"/api/households/{household.Id}/invitations",
+                new { Email = email, PhoneNumber = phone, LifetimeHours = 2 });
+            var start = await BeginTestRegistrationAsync(factory, invitation.Token, email, phone);
+            var capability = Assert.IsType<RegistrationCapability>(start.Capability);
+
+            var snapshot = Assert.IsType<RegistrationSessionSnapshot>(
+                await ValidateTestRegistrationAsync(factory, capability.RegistrationId, capability.Secret));
+            Assert.Equal(capability.RegistrationId, snapshot.RegistrationId);
+            Assert.Equal(capability.ExpiresAtUtc, snapshot.ExpiresAtUtc);
+            Assert.False(snapshot.EmailConfirmed);
+            Assert.False(snapshot.PhoneConfirmed);
+            Assert.Equal(snapshot, await ValidateTestRegistrationAsync(
+                factory, capability.RegistrationId, capability.Secret));
+
+            foreach (var invalidSecret in new string?[]
+                { null, "", "bad", new string('A', 43), invitation.Token, capability.Secret + "=" })
+            {
+                Assert.Null(await ValidateTestRegistrationAsync(
+                    factory, capability.RegistrationId, invalidSecret));
+            }
+
+            Assert.Null(await ValidateTestRegistrationAsync(factory, Guid.Empty, capability.Secret));
+            Assert.Null(await ValidateTestRegistrationAsync(factory, Guid.NewGuid(), capability.Secret));
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var user = await database.Users.SingleAsync(item => item.Email == email);
+            Assert.Equal(user.Id, snapshot.UserId);
+
+            // Simulate the result of the separate, already-tested verification service.
+            // The session validator itself never confirms either contact.
+            await database.Users.Where(item => item.Id == user.Id)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(item => item.EmailConfirmed, true)
+                    .SetProperty(item => item.PhoneNumberConfirmed, true));
+
+            var verified = Assert.IsType<RegistrationSessionSnapshot>(
+                await ValidateTestRegistrationAsync(factory, capability.RegistrationId, capability.Secret));
+            Assert.True(verified.EmailConfirmed);
+            Assert.True(verified.PhoneConfirmed);
+            Assert.Equal(snapshot.ExpiresAtUtc, verified.ExpiresAtUtc);
+
+            var registration = await database.PendingRegistrations.AsNoTracking().SingleAsync(
+                item => item.Id == capability.RegistrationId);
+            Assert.Equal(HouseholdInvitationService.HashToken(capability.Secret), registration.SessionTokenHash);
+            Assert.Null(registration.CompletedAtUtc);
+            Assert.Null(registration.CancelledAtUtc);
+            Assert.False(await database.HouseholdMemberships.AnyAsync(item => item.UserId == user.Id));
+        }
+        finally
+        {
+            await DeleteTestUserAsync(factory, email);
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, ownerEmail);
+        }
+    }
+
+    [Theory]
+    [InlineData("RegistrationExpired")]
+    [InlineData("InvitationExpired")]
+    [InlineData("InvitationRevoked")]
+    [InlineData("InvitationAccepted")]
+    [InlineData("Cancelled")]
+    [InlineData("Completed")]
+    [InlineData("IssuerRevoked")]
+    [InlineData("HouseholdDeleted")]
+    [InlineData("PhoneChanged")]
+    [InlineData("EmailChanged")]
+    [InlineData("AccountActivated")]
+    [InlineData("BeforeRegistration")]
+    public async Task RegistrationSession_RejectsUnavailableEnrollment(string state)
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        using var client = factory.CreateClient();
+        var ownerEmail = await CreateTestUserAsync(factory);
+        var email = $"session-{Guid.NewGuid():N}@example.test";
+        var otherEmail = $"changed-{Guid.NewGuid():N}@example.test";
+        const string phone = "+12025550122";
+
+        try
+        {
+            var csrf = await LoginForInvitationAsync(client, ownerEmail);
+            var household = await CreateInvitationTestHouseholdAsync(
+                client, csrf, "Session Invalid State Test");
+            var path = $"/api/households/{household.Id}/invitations";
+            var invitation = await CreateInvitationAsync(client, csrf, path,
+                new { Email = email, PhoneNumber = phone,
+                    LifetimeHours = state == "InvitationExpired" ? 1 : 48 });
+            var start = await BeginTestRegistrationAsync(factory, invitation.Token, email, phone);
+            var capability = Assert.IsType<RegistrationCapability>(start.Capability);
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var registration = await database.PendingRegistrations.AsNoTracking()
+                .SingleAsync(item => item.Id == capability.RegistrationId);
+            var ownerId = await database.Users.Where(item => item.Email == ownerEmail)
+                .Select(item => item.Id).SingleAsync();
+            var registrationRows = database.PendingRegistrations.Where(
+                item => item.Id == registration.Id);
+            var userRows = database.Users.Where(item => item.Id == registration.UserId);
+            var clock = new VerificationClock { Now = DateTimeOffset.UtcNow };
+
+            Assert.NotNull(await ValidateTestRegistrationAsync(
+                factory, capability.RegistrationId, capability.Secret, clock));
+
+            switch (state)
+            {
+                case "RegistrationExpired":
+                    clock.Now = registration.ExpiresAtUtc;
+                    break;
+                case "InvitationExpired":
+                    clock.Now = capability.ExpiresAtUtc;
+                    Assert.True(clock.Now < registration.ExpiresAtUtc);
+                    break;
+                case "BeforeRegistration":
+                    clock.Now = registration.CreatedAtUtc.AddSeconds(-1);
+                    break;
+                case "InvitationRevoked":
+                    using (var response = await SendApiRequestAsync(client, HttpMethod.Post,
+                        $"{path}/{invitation.Invitation.Id}/revoke", csrf))
+                    {
+                        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+                    }
+                    break;
+                case "InvitationAccepted":
+                    await database.HouseholdInvitations.Where(item => item.Id == invitation.Invitation.Id)
+                        .ExecuteUpdateAsync(setters => setters
+                            .SetProperty(item => item.AcceptedAtUtc, item => (DateTimeOffset?)item.CreatedAtUtc)
+                            .SetProperty(item => item.AcceptedByUserId, (Guid?)ownerId));
+                    break;
+                case "Cancelled":
+                    await registrationRows.ExecuteUpdateAsync(setters => setters
+                        .SetProperty(item => item.CancelledAtUtc, (DateTimeOffset?)registration.CreatedAtUtc)
+                        .SetProperty(item => item.SessionTokenHash, (string?)null));
+                    break;
+                case "Completed":
+                    await registrationRows.ExecuteUpdateAsync(setters => setters
+                        .SetProperty(item => item.CompletedAtUtc, (DateTimeOffset?)registration.CreatedAtUtc)
+                        .SetProperty(item => item.SessionTokenHash, (string?)null));
+                    break;
+                case "IssuerRevoked":
+                    await database.HouseholdMemberships.Where(item =>
+                        item.HouseholdId == household.Id && item.UserId == ownerId)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(
+                            item => item.Status, MembershipStatus.Revoked));
+                    break;
+                case "HouseholdDeleted":
+                    using (var response = await SendApiRequestAsync(client, HttpMethod.Post,
+                        $"/api/households/{household.Id}/delete", csrf,
+                        new { ConfirmationName = household.Name }))
+                    {
+                        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+                    }
+                    break;
+                case "PhoneChanged":
+                    await userRows.ExecuteUpdateAsync(setters => setters
+                        .SetProperty(item => item.PhoneNumber, "+12025550123"));
+                    break;
+                case "EmailChanged":
+                    await userRows.ExecuteUpdateAsync(setters => setters
+                        .SetProperty(item => item.Email, otherEmail)
+                        .SetProperty(item => item.NormalizedEmail, otherEmail.ToUpperInvariant()));
+                    break;
+                case "AccountActivated":
+                    await userRows.ExecuteUpdateAsync(setters => setters
+                        .SetProperty(item => item.IsRegistrationPending, false));
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(state));
+            }
+
+            Assert.Null(await ValidateTestRegistrationAsync(
+                factory, capability.RegistrationId, capability.Secret, clock));
+        }
+        finally
+        {
+            await DeleteTestUserAsync(factory, email);
+            await DeleteTestUserAsync(factory, otherEmail);
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, ownerEmail);
+        }
+    }
+
 }

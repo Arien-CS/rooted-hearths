@@ -55,46 +55,12 @@ public sealed class InvitationRegistrationService(
             return new(RegistrationStartStatus.Unavailable);
         }
 
-        await database.Database.ExecuteSqlInterpolatedAsync(
-            $"""
-            SELECT 1 FROM "AspNetUsers"
-            WHERE "Id" = {candidate.CreatedByUserId}
-            FOR UPDATE
-            """, cancellationToken);
-
-        var managers = await database.HouseholdMemberships.FromSqlInterpolated(
-            $"""
-            SELECT m.*
-            FROM household_memberships AS m
-            INNER JOIN households AS h ON m.household_id = h.id
-            WHERE m.user_id = {candidate.CreatedByUserId}
-                AND m.household_id = {candidate.HouseholdId}
-                AND m.status = 'Active'
-                AND h.deleted_at_utc IS NULL
-            FOR UPDATE OF h, m
-            """).AsNoTracking().ToListAsync(cancellationToken);
-
-        if (managers.SingleOrDefault()?.Role is not
-            (HouseholdRole.Owner or HouseholdRole.Administrator))
-        {
-            return new(RegistrationStartStatus.Unavailable);
-        }
-
-        var invitations = await database.HouseholdInvitations.FromSqlInterpolated(
-            $"""
-            SELECT i.* FROM household_invitations AS i
-            WHERE i.id = {candidate.Id}
-                AND i.household_id = {candidate.HouseholdId}
-                AND i.created_by_user_id = {candidate.CreatedByUserId}
-                AND i.token_hash = {digest}
-            FOR UPDATE OF i
-            """).AsNoTracking().ToListAsync(cancellationToken);
-
-        var invitation = invitations.SingleOrDefault();
+        var invitation = await LockInvitationAsync(candidate.Id, candidate.HouseholdId,
+            candidate.CreatedByUserId, cancellationToken);
         var now = clock.GetUtcNow();
         now = now.AddTicks(-(now.Ticks % 10));
 
-        if (invitation is null || invitation.CreatedAtUtc > now
+        if (invitation is null || invitation.TokenHash != digest || invitation.CreatedAtUtc > now
             || invitation.ExpiresAtUtc <= now
             || invitation.AcceptedAtUtc is not null || invitation.RevokedAtUtc is not null
             || (invitation.NormalizedEmail is null && invitation.PhoneNumber is null)
@@ -177,6 +143,157 @@ public sealed class InvitationRegistrationService(
             return new(RegistrationStartStatus.Unavailable);
         }
     }
+
+    /// <summary>
+    /// Returns a point-in-time enrollment status, never an authenticated session.
+    /// Future mutations must use the locked validation helper in their own
+    /// transaction rather than relying on this snapshot.
+    /// </summary>
+    public async Task<RegistrationSessionSnapshot?> ValidateAsync(
+        Guid registrationId, string? secret, CancellationToken cancellationToken = default)
+    {
+        await using var transaction = await database.Database.BeginTransactionAsync(
+            System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+        var snapshot = await LockValidatedSessionAsync(registrationId, secret, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return snapshot;
+    }
+
+    // Required lock order for future enrollment mutations and cleanup:
+    // issuer, household/membership, invitation, pending user, registration.
+    // The caller owns the transaction and must retain these locks until its
+    // mutation commits. Do not call a service that opens a nested transaction.
+    internal async Task<RegistrationSessionSnapshot?> LockValidatedSessionAsync(
+        Guid registrationId, string? secret, CancellationToken cancellationToken = default)
+    {
+        if (database.Database.CurrentTransaction is null)
+        {
+            throw new InvalidOperationException("Registration validation requires a transaction.");
+        }
+
+        if (registrationId == Guid.Empty || secret is not { Length: 43 }
+            || secret.Any(character => !(char.IsAsciiLetterOrDigit(character)
+                || character is '-' or '_')))
+        {
+            return null;
+        }
+
+        var digest = HouseholdInvitationService.HashToken(secret);
+        var candidate = await (
+            from registration in database.PendingRegistrations.AsNoTracking()
+            join invitation in database.HouseholdInvitations.AsNoTracking()
+                on registration.InvitationId equals invitation.Id
+            where registration.Id == registrationId && registration.SessionTokenHash == digest
+                && registration.CompletedAtUtc == null && registration.CancelledAtUtc == null
+            select new
+            {
+                registration.UserId, registration.InvitationId,
+                invitation.HouseholdId, invitation.CreatedByUserId
+            }).SingleOrDefaultAsync(cancellationToken);
+
+        if (candidate is null)
+        {
+            return null;
+        }
+
+        var lockedInvitation = await LockInvitationAsync(candidate.InvitationId,
+            candidate.HouseholdId, candidate.CreatedByUserId, cancellationToken);
+
+        if (lockedInvitation is null)
+        {
+            return null;
+        }
+
+        var pendingUsers = await database.Users.FromSqlInterpolated(
+            $"""
+            SELECT u.* FROM "AspNetUsers" AS u
+            WHERE u."Id" = {candidate.UserId}
+            FOR UPDATE OF u
+            """).AsNoTracking().ToListAsync(cancellationToken);
+        var pendingUser = pendingUsers.SingleOrDefault();
+
+        var registrations = await database.PendingRegistrations.FromSqlInterpolated(
+            $"""
+            SELECT r.* FROM pending_registrations AS r
+            WHERE r.id = {registrationId}
+                AND r.user_id = {candidate.UserId}
+                AND r.invitation_id = {candidate.InvitationId}
+                AND r.session_token_hash = {digest}
+            FOR UPDATE OF r
+            """).AsNoTracking().ToListAsync(cancellationToken);
+        var lockedRegistration = registrations.SingleOrDefault();
+        var now = clock.GetUtcNow();
+
+        // Recheck after acquiring all locks, not against the initial lookup.
+        if (lockedRegistration is null || lockedRegistration.CompletedAtUtc is not null
+            || lockedRegistration.CancelledAtUtc is not null
+            || lockedRegistration.CreatedAtUtc > now || lockedRegistration.ExpiresAtUtc <= now
+            || lockedInvitation.CreatedAtUtc > now || lockedInvitation.ExpiresAtUtc <= now
+            || lockedInvitation.AcceptedAtUtc is not null || lockedInvitation.RevokedAtUtc is not null
+            || pendingUser is null || !pendingUser.IsRegistrationPending
+            || pendingUser.PasswordHash is not null || pendingUser.Email is null
+            || pendingUser.PhoneNumber is null
+            || !ContactVerificationPolicy.TryNormalizeEmail(
+                pendingUser.Email, normalizer, out var normalizedEmail)
+            || normalizedEmail is null
+            || !string.Equals(pendingUser.NormalizedEmail, normalizedEmail, StringComparison.Ordinal)
+            || !ContactVerificationPolicy.IsCanonicalPhone(pendingUser.PhoneNumber)
+            || (lockedInvitation.NormalizedEmail is null && lockedInvitation.PhoneNumber is null)
+            || (lockedInvitation.NormalizedEmail is not null
+                && !string.Equals(lockedInvitation.NormalizedEmail, normalizedEmail, StringComparison.Ordinal))
+            || (lockedInvitation.PhoneNumber is not null
+                && !string.Equals(lockedInvitation.PhoneNumber, pendingUser.PhoneNumber, StringComparison.Ordinal)))
+        {
+            return null;
+        }
+
+        return new RegistrationSessionSnapshot(lockedRegistration.Id, pendingUser.Id,
+            pendingUser.EmailConfirmed, pendingUser.PhoneNumberConfirmed,
+            lockedRegistration.ExpiresAtUtc < lockedInvitation.ExpiresAtUtc
+                ? lockedRegistration.ExpiresAtUtc : lockedInvitation.ExpiresAtUtc);
+    }
+
+    // Must be called inside the caller's enrollment transaction.
+    private async Task<HouseholdInvitation?> LockInvitationAsync(Guid invitationId,
+        Guid householdId, Guid issuerId, CancellationToken cancellationToken)
+    {
+        await database.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            SELECT 1 FROM "AspNetUsers"
+            WHERE "Id" = {issuerId}
+            FOR UPDATE
+            """, cancellationToken);
+
+        var managers = await database.HouseholdMemberships.FromSqlInterpolated(
+            $"""
+            SELECT m.*
+            FROM household_memberships AS m
+            INNER JOIN households AS h ON m.household_id = h.id
+            WHERE m.user_id = {issuerId}
+                AND m.household_id = {householdId}
+                AND m.status = 'Active'
+                AND h.deleted_at_utc IS NULL
+            FOR UPDATE OF h, m
+            """).AsNoTracking().ToListAsync(cancellationToken);
+
+        if (managers.SingleOrDefault()?.Role is not
+            (HouseholdRole.Owner or HouseholdRole.Administrator))
+        {
+            return null;
+        }
+
+        var invitations = await database.HouseholdInvitations.FromSqlInterpolated(
+            $"""
+            SELECT i.* FROM household_invitations AS i
+            WHERE i.id = {invitationId}
+                AND i.household_id = {householdId}
+                AND i.created_by_user_id = {issuerId}
+            FOR UPDATE OF i
+            """).AsNoTracking().ToListAsync(cancellationToken);
+
+        return invitations.SingleOrDefault();
+    }
+
 }
 
 public enum RegistrationStartStatus
@@ -197,3 +314,11 @@ public sealed record RegistrationCapability(
 {
     public override string ToString() => $"{nameof(RegistrationCapability)} (secret redacted)";
 }
+
+/// <summary>
+/// Backend-only snapshot. It grants no normal session or household access,
+/// and is not a reusable authorization decision for later writes.
+/// </summary>
+public sealed record RegistrationSessionSnapshot(
+    Guid RegistrationId, Guid UserId, bool EmailConfirmed, bool PhoneConfirmed,
+    DateTimeOffset ExpiresAtUtc);
