@@ -28,7 +28,7 @@ The database does not establish ownership or enforce cross-table completion cond
 
 The backend-only `InvitationRegistrationService.BeginAsync` validates both contacts and the exact invitation token, locks and rechecks the issuer's active owner/administrator membership and the invitation, and creates the passwordless pending account and registration in one transaction. The capability is independently generated, its digest alone is saved, and its returned expiration is capped by the invitation. An existing account or registration is not overwritten, and no membership, sign-in session or verification message is created. Unavailable invitations, mismatched recipients and existing accounts share one failure status.
 
-The service intentionally has no HTTP endpoint. Abandoned pending accounts reserve their email and invitation until the maintenance cleanup operation runs. Finalization, enrollment endpoint rate limiting, actual delivery, browser enrollment and invitation acceptance must be completed before enabling the public registration flow.
+The service intentionally has no HTTP endpoint. Abandoned pending accounts reserve their email and invitation until the maintenance cleanup operation runs. Enrollment endpoint rate limiting, actual delivery, browser enrollment and invitation acceptance must be completed before enabling the public registration flow.
 
 
 ## Registration session validation
@@ -50,3 +50,10 @@ Each issuance and confirmation rechecks the effective enrollment deadline after 
 `RegistrationCleanupService` is a backend-only maintenance operation. It can discover eligible rows in bounded batches of at most 100, and rechecks each under the same lock ordering as registration and verification before deletion. Only unfinished, passwordless pending accounts with an expired registration, expired invitation, revoked invitation or cancelled registration are eligible. It refuses inconsistent accounts with household memberships, invitation references, roles, external logins or claims. Active or completed accounts are preserved. A temporarily inaccessible household or issuer does not by itself trigger deletion.
 
 Deletion removes the temporary account, its registration and associated verification records through existing foreign-key cascades. The invitation and household remain intact, and both rate-limit scopes are retained (the destination budget must not be reset by starting over). A still-valid invitation can be used to start again after cleanup. The operation is not scheduled or exposed over HTTP yet; a future trusted maintenance job must invoke it, and a separate retention policy must handle old rate-limit records. No production data is removed by this increment itself.
+
+
+## Account activation
+
+`InvitationRegistrationService.ActivateAsync` checks the registration capability using the same locked validation as verification, requires both verified contacts, and enforces the configured Identity password validators and the login endpoint's 128-character input bound. The password is passed to Identity's password-add operation, not stored or logged as plaintext. Clearing the pending flag, setting the password hash and rotating the security stamp, completing the registration, clearing its capability digest and revoking any unused verification challenges occur in one database transaction. A failed Identity update or elapsed enrollment deadline rolls back the transaction; a consumed capability cannot set a second password.
+
+The resulting account can sign in normally, but activation does not accept an invitation, create a household membership or issue a login cookie. Completed registration records remain for lifecycle tracking and cannot be purged by abandoned-account cleanup. HTTP endpoints and actual contact delivery remain disabled.

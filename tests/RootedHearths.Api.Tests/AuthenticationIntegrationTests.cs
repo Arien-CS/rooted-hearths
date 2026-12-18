@@ -3418,4 +3418,276 @@ public class AuthenticationIntegrationTests
         }
     }
 
+
+    private static async Task<RegistrationActivationStatus> ActivateTestRegistrationAsync(
+        WebApplicationFactory<Program> factory, Guid registrationId, string? secret,
+        string? password, TimeProvider? clock = null)
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        var provider = scope.ServiceProvider;
+        var service = new InvitationRegistrationService(
+            provider.GetRequiredService<RootedHearthsDbContext>(),
+            provider.GetRequiredService<UserManager<ApplicationUser>>(),
+            provider.GetRequiredService<ILookupNormalizer>(), clock ?? TimeProvider.System);
+        return await service.ActivateAsync(registrationId, secret, password);
+    }
+
+    [Fact]
+    public async Task RegistrationActivation_RequiresBothProofsAndPasswordPolicyThenAllowsLogin()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        using var ownerClient = factory.CreateClient();
+        using var newClient = factory.CreateClient();
+        var ownerEmail = await CreateTestUserAsync(factory);
+        var email = $"activation-{Guid.NewGuid():N}@example.test";
+        const string phone = "+12025550151";
+        const string password = "Fictional Enrollment Password 2026";
+
+        try
+        {
+            var csrf = await LoginForInvitationAsync(ownerClient, ownerEmail);
+            var household = await CreateInvitationTestHouseholdAsync(ownerClient, csrf, "Account Activation Test");
+            var invitation = await CreateInvitationAsync(ownerClient, csrf,
+                $"/api/households/{household.Id}/invitations", new { Email = email, PhoneNumber = phone });
+            var capability = Assert.IsType<RegistrationCapability>(
+                (await BeginTestRegistrationAsync(factory, invitation.Token, email, phone)).Capability);
+
+            Assert.Equal(RegistrationActivationStatus.Unavailable,
+                await ActivateTestRegistrationAsync(factory, capability.RegistrationId,
+                    invitation.Token, password));
+            Assert.Equal(RegistrationActivationStatus.VerificationRequired,
+                await ActivateTestRegistrationAsync(factory, capability.RegistrationId,
+                    capability.Secret, password));
+
+            var clock = new VerificationClock { Now = DateTimeOffset.UtcNow };
+            var delivery = new VerificationDelivery();
+
+            foreach (var channel in new[] { ContactVerificationChannel.Email, ContactVerificationChannel.Phone })
+            {
+                var issued = await IssueEnrollmentChallengeAsync(factory, capability.RegistrationId,
+                    capability.Secret, channel, delivery, clock);
+                Assert.Equal(ContactChallengeIssueStatus.Issued, issued.Status);
+                var message = Assert.Single(delivery.Sent, item => item.Channel == channel);
+                Assert.Equal(ContactChallengeConfirmStatus.Confirmed,
+                    await ConfirmEnrollmentChallengeAsync(factory, capability.RegistrationId,
+                        capability.Secret, message.Id, message.Secret, clock));
+
+                if (channel == ContactVerificationChannel.Email)
+                {
+                    Assert.Equal(RegistrationActivationStatus.VerificationRequired,
+                        await ActivateTestRegistrationAsync(factory, capability.RegistrationId,
+                            capability.Secret, password));
+                }
+            }
+
+            foreach (var invalidPassword in new string?[] { null, "", "TooShort", new string('x', 129) })
+            {
+                Assert.Equal(RegistrationActivationStatus.InvalidPassword,
+                    await ActivateTestRegistrationAsync(factory, capability.RegistrationId,
+                        capability.Secret, invalidPassword));
+            }
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var before = await database.Users.AsNoTracking().SingleAsync(item => item.Email == email);
+            Assert.True(before.IsRegistrationPending);
+            Assert.Null(before.PasswordHash);
+            Assert.NotNull(await ValidateTestRegistrationAsync(factory, capability.RegistrationId, capability.Secret));
+
+            Assert.Equal(RegistrationActivationStatus.Activated,
+                await ActivateTestRegistrationAsync(factory, capability.RegistrationId,
+                    capability.Secret, password));
+            Assert.Equal(RegistrationActivationStatus.Unavailable,
+                await ActivateTestRegistrationAsync(factory, capability.RegistrationId,
+                    capability.Secret, "Different Fictional Password 2026"));
+            Assert.Null(await ValidateTestRegistrationAsync(factory, capability.RegistrationId, capability.Secret));
+
+            var after = await database.Users.AsNoTracking().SingleAsync(item => item.Id == before.Id);
+            Assert.False(after.IsRegistrationPending);
+            Assert.True(after.EmailConfirmed);
+            Assert.True(after.PhoneNumberConfirmed);
+            Assert.NotNull(after.PasswordHash);
+            Assert.NotEqual(password, after.PasswordHash);
+            Assert.NotEqual(before.SecurityStamp, after.SecurityStamp);
+
+            var registration = await database.PendingRegistrations.AsNoTracking()
+                .SingleAsync(item => item.Id == capability.RegistrationId);
+            Assert.NotNull(registration.CompletedAtUtc);
+            Assert.Null(registration.CancelledAtUtc);
+            Assert.Null(registration.SessionTokenHash);
+            Assert.False(await database.HouseholdMemberships.AnyAsync(item => item.UserId == after.Id));
+
+            var persistedInvite = await database.HouseholdInvitations.AsNoTracking()
+                .SingleAsync(item => item.Id == invitation.Invitation.Id);
+            Assert.Null(persistedInvite.AcceptedAtUtc);
+            Assert.Null(persistedInvite.RevokedAtUtc);
+
+            using var login = await LoginAsync(newClient, email, password, await GetCsrfTokenAsync(newClient));
+            Assert.Equal(HttpStatusCode.NoContent, login.StatusCode);
+            using var currentSession = await newClient.GetAsync("/api/auth/session");
+            Assert.Equal(HttpStatusCode.OK, currentSession.StatusCode);
+
+            using var households = await newClient.GetAsync("/api/households");
+            Assert.Equal(HttpStatusCode.OK, households.StatusCode);
+            Assert.Empty((await households.Content.ReadFromJsonAsync<HouseholdSummary[]>())!);
+
+            var cleanupClock = new VerificationClock { Now = registration.ExpiresAtUtc };
+            Assert.False(await PurgeTestRegistrationAsync(factory, registration.Id, cleanupClock));
+        }
+        finally
+        {
+            await DeleteTestUserAsync(factory, email);
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, ownerEmail);
+        }
+    }
+
+    [Fact]
+    public async Task RegistrationActivation_ConcurrentAttemptsSetOnlyOnePassword()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        using var client = factory.CreateClient();
+        var ownerEmail = await CreateTestUserAsync(factory);
+        var email = $"activation-{Guid.NewGuid():N}@example.test";
+        const string phone = "+12025550152";
+
+        try
+        {
+            var csrf = await LoginForInvitationAsync(client, ownerEmail);
+            var household = await CreateInvitationTestHouseholdAsync(client, csrf, "Concurrent Activation Test");
+            var invitation = await CreateInvitationAsync(client, csrf,
+                $"/api/households/{household.Id}/invitations", new { Email = email });
+            var capability = Assert.IsType<RegistrationCapability>(
+                (await BeginTestRegistrationAsync(factory, invitation.Token, email, phone)).Capability);
+            // Seed verification state for a focused activation race test; the
+            // previous test exercises both actual verification challenges.
+            await SetTestContactsAsync(factory, email, true, phone, true);
+            var passwords = new[] { "Fictional Password One 2026", "Fictional Password Two 2026" };
+            var outcomes = await Task.WhenAll(passwords.Select(password =>
+                ActivateTestRegistrationAsync(factory, capability.RegistrationId, capability.Secret, password)));
+
+            Assert.Single(outcomes, status => status == RegistrationActivationStatus.Activated);
+            Assert.Single(outcomes, status => status == RegistrationActivationStatus.Unavailable);
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var manager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+            var account = await manager.FindByEmailAsync(email);
+            Assert.NotNull(account);
+            Assert.False(account.IsRegistrationPending);
+            var winningIndex = Array.IndexOf(outcomes, RegistrationActivationStatus.Activated);
+            Assert.True(await manager.CheckPasswordAsync(account, passwords[winningIndex]));
+            Assert.False(await manager.CheckPasswordAsync(account, passwords[1 - winningIndex]));
+        }
+        finally
+        {
+            await DeleteTestUserAsync(factory, email);
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, ownerEmail);
+        }
+    }
+
+    private sealed class ActivationExpiryClock(DateTimeOffset before, DateTimeOffset expiry) : TimeProvider
+    {
+        private int reads;
+        public override DateTimeOffset GetUtcNow() =>
+            Interlocked.Increment(ref reads) == 1 ? before : expiry;
+    }
+
+    [Theory]
+    [InlineData("Expired")]
+    [InlineData("ExpiresDuringActivation")]
+    [InlineData("Revoked")]
+    [InlineData("IssuerRevoked")]
+    [InlineData("Cancelled")]
+    public async Task RegistrationActivation_DoesNotActivateInvalidatedVerifiedAccount(string state)
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        using var client = factory.CreateClient();
+        var ownerEmail = await CreateTestUserAsync(factory);
+        var email = $"activation-{Guid.NewGuid():N}@example.test";
+        const string phone = "+12025550153";
+
+        try
+        {
+            var csrf = await LoginForInvitationAsync(client, ownerEmail);
+            var household = await CreateInvitationTestHouseholdAsync(client, csrf, "Invalid Activation Test");
+            var path = $"/api/households/{household.Id}/invitations";
+            var invite = await CreateInvitationAsync(client, csrf, path,
+                new { Email = email, LifetimeHours = 1 });
+            var capability = Assert.IsType<RegistrationCapability>(
+                (await BeginTestRegistrationAsync(factory, invite.Token, email, phone)).Capability);
+            await SetTestContactsAsync(factory, email, true, phone, true);
+            var clock = new VerificationClock { Now = DateTimeOffset.UtcNow };
+            TimeProvider activationClock = clock;
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var registration = await database.PendingRegistrations.AsNoTracking()
+                .SingleAsync(item => item.Id == capability.RegistrationId);
+
+            switch (state)
+            {
+                case "Expired":
+                    clock.Now = capability.ExpiresAtUtc;
+                    break;
+                case "ExpiresDuringActivation":
+                    // First read authorizes the session; the next read after
+                    // Identity writes the password observes expiry, forcing rollback.
+                    activationClock = new ActivationExpiryClock(
+                        clock.Now, capability.ExpiresAtUtc);
+                    break;
+                case "Revoked":
+                    using (var response = await SendApiRequestAsync(client, HttpMethod.Post,
+                        $"{path}/{invite.Invitation.Id}/revoke", csrf))
+                    {
+                        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+                    }
+                    break;
+                case "IssuerRevoked":
+                    var ownerId = await database.Users.Where(item => item.Email == ownerEmail)
+                        .Select(item => item.Id).SingleAsync();
+                    await database.HouseholdMemberships.Where(item =>
+                        item.HouseholdId == household.Id && item.UserId == ownerId)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(
+                            item => item.Status, MembershipStatus.Revoked));
+                    break;
+                case "Cancelled":
+                    await database.PendingRegistrations.Where(item => item.Id == registration.Id)
+                        .ExecuteUpdateAsync(setters => setters
+                            .SetProperty(item => item.CancelledAtUtc, (DateTimeOffset?)registration.CreatedAtUtc)
+                            .SetProperty(item => item.SessionTokenHash, (string?)null));
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(state));
+            }
+
+            Assert.Equal(RegistrationActivationStatus.Unavailable,
+                await ActivateTestRegistrationAsync(factory, capability.RegistrationId,
+                    capability.Secret, "Fictional Activation Password 2026", activationClock));
+            var account = await database.Users.AsNoTracking()
+                .SingleAsync(item => item.Id == registration.UserId);
+            Assert.True(account.IsRegistrationPending);
+            Assert.Null(account.PasswordHash);
+            var afterRegistration = await database.PendingRegistrations.AsNoTracking()
+                .SingleAsync(item => item.Id == registration.Id);
+            Assert.Null(afterRegistration.CompletedAtUtc);
+            if (state == "ExpiresDuringActivation")
+            {
+                Assert.Equal(registration.SessionTokenHash, afterRegistration.SessionTokenHash);
+                Assert.NotNull(await ValidateTestRegistrationAsync(
+                    factory, capability.RegistrationId, capability.Secret, clock));
+            }
+            Assert.False(await database.HouseholdMemberships.AnyAsync(item => item.UserId == account.Id));
+        }
+        finally
+        {
+            await DeleteTestUserAsync(factory, email);
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, ownerEmail);
+        }
+    }
+
 }

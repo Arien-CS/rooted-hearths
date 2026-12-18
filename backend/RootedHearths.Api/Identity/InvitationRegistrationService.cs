@@ -145,6 +145,124 @@ public sealed class InvitationRegistrationService(
     }
 
     /// <summary>
+    /// Finalizes a verified pending account and consumes its capability atomically.
+    /// It does not sign in or accept the household invitation.
+    /// </summary>
+    public async Task<RegistrationActivationStatus> ActivateAsync(
+        Guid registrationId, string? secret, string? password,
+        CancellationToken cancellationToken = default)
+    {
+        await using var transaction = await database.Database.BeginTransactionAsync(
+            System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+
+        var snapshot = await LockValidatedSessionAsync(registrationId, secret, cancellationToken);
+        if (snapshot is null)
+        {
+            return RegistrationActivationStatus.Unavailable;
+        }
+
+        if (!snapshot.EmailConfirmed || !snapshot.PhoneConfirmed)
+        {
+            return RegistrationActivationStatus.VerificationRequired;
+        }
+
+        // Match the existing login endpoint's input bound; Identity enforces
+        // the configured minimum length and any other password validators.
+        if (string.IsNullOrEmpty(password) || password.Length > 128)
+        {
+            return RegistrationActivationStatus.InvalidPassword;
+        }
+
+        var account = await database.Users.SingleOrDefaultAsync(
+            item => item.Id == snapshot.UserId, cancellationToken);
+        if (account is null)
+        {
+            return RegistrationActivationStatus.Unavailable;
+        }
+
+        // Refresh an existing tracked entity, if any, while the lock is held.
+        await database.Entry(account).ReloadAsync(cancellationToken);
+        if (!account.IsRegistrationPending || account.PasswordHash is not null
+            || !account.EmailConfirmed || !account.PhoneNumberConfirmed)
+        {
+            return RegistrationActivationStatus.Unavailable;
+        }
+
+        var committed = false;
+        try
+        {
+            foreach (var validator in users.PasswordValidators)
+            {
+                var validation = await validator.ValidateAsync(users, account, password);
+                if (!validation.Succeeded)
+                {
+                    return RegistrationActivationStatus.InvalidPassword;
+                }
+            }
+
+            // Identity will validate again, hash the password and rotate the
+            // security stamp. The pending flag must change in the SAME user
+            // update because the database prohibits a pending password hash.
+            // The shared transaction prevents a partially activated account.
+            account.IsRegistrationPending = false;
+            var result = await users.AddPasswordAsync(account, password);
+            if (!result.Succeeded)
+            {
+                return RegistrationActivationStatus.AccountUpdateFailed;
+            }
+
+            var now = clock.GetUtcNow();
+            now = now.AddTicks(-(now.Ticks % 10));
+
+            // Password hashing may take time. Never complete after the effective
+            // session deadline even if it was valid before hashing started.
+            if (now >= snapshot.ExpiresAtUtc)
+            {
+                return RegistrationActivationStatus.Unavailable;
+            }
+
+            var digest = HouseholdInvitationService.HashToken(secret!);
+            var consumed = await database.PendingRegistrations
+                .Where(item => item.Id == registrationId
+                    && item.UserId == account.Id && item.SessionTokenHash == digest
+                    && item.CompletedAtUtc == null && item.CancelledAtUtc == null
+                    && item.CreatedAtUtc <= now && item.ExpiresAtUtc > now)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(item => item.CompletedAtUtc, (DateTimeOffset?)now)
+                    .SetProperty(item => item.SessionTokenHash, (string?)null),
+                    cancellationToken);
+
+            if (consumed != 1)
+            {
+                return RegistrationActivationStatus.Unavailable;
+            }
+
+            // Preserve consumed challenges and audit evidence, but revoke any
+            // outstanding challenge from enrollment before activating the user.
+            await database.ContactVerificationChallenges
+                .Where(item => item.UserId == account.Id && item.ConsumedAtUtc == null
+                    && item.RevokedAtUtc == null)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.RevokedAtUtc,
+                    item => (DateTimeOffset?)(item.CreatedAtUtc > now ? item.CreatedAtUtc : now)),
+                    cancellationToken);
+
+            await transaction.CommitAsync(cancellationToken);
+            committed = true;
+            return RegistrationActivationStatus.Activated;
+        }
+        finally
+        {
+            if (!committed)
+            {
+                // A failed or expired finalization rolls back the transaction.
+                // Do not leave changed password/account state tracked for a
+                // later unrelated SaveChanges in the same scope.
+                database.Entry(account).State = EntityState.Detached;
+            }
+        }
+    }
+
+    /// <summary>
     /// Returns a point-in-time enrollment status, never an authenticated session.
     /// Future mutations must use the locked validation helper in their own
     /// transaction rather than relying on this snapshot.
@@ -322,3 +440,13 @@ public sealed record RegistrationCapability(
 public sealed record RegistrationSessionSnapshot(
     Guid RegistrationId, Guid UserId, bool EmailConfirmed, bool PhoneConfirmed,
     DateTimeOffset ExpiresAtUtc);
+
+
+public enum RegistrationActivationStatus
+{
+    Activated,
+    Unavailable,
+    VerificationRequired,
+    InvalidPassword,
+    AccountUpdateFailed
+}
