@@ -24,4 +24,8 @@ The database does not establish ownership or enforce cross-table completion cond
 - Require both verified contacts even when an invitation specifies only one. Existing development accounts are grandfathered; existing authentication rules remain.
 - Prevent pending users from being granted ordinary sessions or memberships by any future auth or recovery flow.
 
-This increment implements only persistence and the Identity sign-in gate. No enrollment service, endpoints, capability generation, actual email/SMS delivery, expiration cleanup, registration interface or invitation acceptance is enabled.
+## Registration start service
+
+The backend-only `InvitationRegistrationService.BeginAsync` validates both contacts and the exact invitation token, locks and rechecks the issuer's active owner/administrator membership and the invitation, and creates the passwordless pending account and registration in one transaction. The capability is independently generated, its digest alone is saved, and its returned expiration is capped by the invitation. An existing account or registration is not overwritten, and no membership, sign-in session or verification message is created. Unavailable invitations, mismatched recipients and existing accounts share one failure status.
+
+The service intentionally has no HTTP endpoint. It does not yet validate capabilities for subsequent operations. Abandoned pending accounts still reserve their email and invitation until the cleanup increment is implemented. Capability-bound verification, expiry cleanup, finalization, rate limiting, actual delivery, browser enrollment and invitation acceptance must be completed before enabling the public registration flow.
