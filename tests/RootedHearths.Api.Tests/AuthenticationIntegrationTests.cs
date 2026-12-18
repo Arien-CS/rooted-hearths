@@ -2390,4 +2390,54 @@ public class AuthenticationIntegrationTests
             await DeleteTestUserAsync(factory, email);
         }
     }
+
+    [Fact]
+    public async Task PendingRegistration_IdentityDeniesSignInEvenAfterBothContactsConfirmed()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = true
+        });
+
+        var email = $"pending-{Guid.NewGuid():N}@example.test";
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            await database.Database.MigrateAsync();
+            var manager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+            var user = new ApplicationUser
+            {
+                Id = Guid.NewGuid(),
+                UserName = email,
+                Email = email,
+                EmailConfirmed = true,
+                PhoneNumber = "+15551234567",
+                PhoneNumberConfirmed = true,
+                DisplayName = "Pending Test Account",
+                IsRegistrationPending = true
+            };
+            Assert.True((await manager.CreateAsync(user)).Succeeded);
+            Assert.Null(user.PasswordHash);
+
+            var signIn = scope.ServiceProvider.GetRequiredService<SignInManager<ApplicationUser>>();
+            Assert.False(await signIn.CanSignInAsync(user));
+        }
+
+        try
+        {
+            using var login = await LoginAsync(client, email, TestPassword,
+                await GetCsrfTokenAsync(client));
+            Assert.Equal(HttpStatusCode.Unauthorized, login.StatusCode);
+
+            using var session = await client.GetAsync("/api/auth/session");
+            Assert.Equal(HttpStatusCode.Unauthorized, session.StatusCode);
+        }
+        finally
+        {
+            await DeleteTestUserAsync(factory, email);
+        }
+    }
 }

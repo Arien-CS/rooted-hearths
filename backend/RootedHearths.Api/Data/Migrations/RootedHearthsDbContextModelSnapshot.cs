@@ -341,6 +341,11 @@ namespace RootedHearths.Api.Data.Migrations
                     b.Property<bool>("EmailConfirmed")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("IsRegistrationPending")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<bool>("LockoutEnabled")
                         .HasColumnType("boolean");
 
@@ -395,6 +400,8 @@ namespace RootedHearths.Api.Data.Migrations
 
                     b.ToTable("AspNetUsers", null, t =>
                         {
+                            t.HasCheckConstraint("ck_user_pending_registration", "NOT \"IsRegistrationPending\" OR\r\n(\"PasswordHash\" IS NULL\r\nAND \"Email\" IS NOT NULL AND \"Email\" ~ '[^[:space:]]'\r\nAND \"NormalizedEmail\" IS NOT NULL AND \"NormalizedEmail\" ~ '[^[:space:]]'\r\nAND \"PhoneNumber\" IS NOT NULL\r\nAND \"PhoneNumber\" ~ '^[+][1-9][0-9]{1,14}$')");
+
                             t.HasCheckConstraint("ck_user_verified_email", "NOT \"EmailConfirmed\" OR\r\n(\"Email\" IS NOT NULL AND \"Email\" ~ '[^[:space:]]'\r\nAND \"NormalizedEmail\" IS NOT NULL\r\nAND \"NormalizedEmail\" ~ '[^[:space:]]')");
 
                             t.HasCheckConstraint("ck_user_verified_phone", "NOT \"PhoneNumberConfirmed\" OR\r\n(\"PhoneNumber\" IS NOT NULL\r\nAND \"PhoneNumber\" ~ '^[+][1-9][0-9]{1,14}$')");
@@ -555,6 +562,70 @@ namespace RootedHearths.Api.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("RootedHearths.Api.Identity.PendingRegistration", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset?>("CancelledAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("cancelled_at_utc");
+
+                    b.Property<DateTimeOffset?>("CompletedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("completed_at_utc");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<DateTimeOffset>("ExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at_utc");
+
+                    b.Property<Guid>("InvitationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("invitation_id");
+
+                    b.Property<string>("SessionTokenHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("session_token_hash");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ExpiresAtUtc");
+
+                    b.HasIndex("InvitationId")
+                        .IsUnique();
+
+                    b.HasIndex("SessionTokenHash")
+                        .IsUnique()
+                        .HasFilter("session_token_hash IS NOT NULL");
+
+                    b.HasIndex("UserId")
+                        .IsUnique();
+
+                    b.ToTable("pending_registrations", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_registration_cancellation_time", "cancelled_at_utc IS NULL OR cancelled_at_utc >= created_at_utc");
+
+                            t.HasCheckConstraint("ck_registration_completion_time", "completed_at_utc IS NULL OR\r\n(completed_at_utc >= created_at_utc AND completed_at_utc < expires_at_utc)");
+
+                            t.HasCheckConstraint("ck_registration_exclusive_state", "completed_at_utc IS NULL OR cancelled_at_utc IS NULL");
+
+                            t.HasCheckConstraint("ck_registration_expiry", "expires_at_utc = created_at_utc + INTERVAL '24 hours'");
+
+                            t.HasCheckConstraint("ck_registration_session_hash", "(completed_at_utc IS NULL AND cancelled_at_utc IS NULL\r\n AND session_token_hash IS NOT NULL AND session_token_hash ~ '^[0-9A-F]{64}$')\r\nOR ((completed_at_utc IS NOT NULL OR cancelled_at_utc IS NOT NULL)\r\n    AND session_token_hash IS NULL)");
+                        });
+                });
+
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRoleClaim<System.Guid>", b =>
                 {
                     b.HasOne("Microsoft.AspNetCore.Identity.IdentityRole<System.Guid>", null)
@@ -663,6 +734,21 @@ namespace RootedHearths.Api.Data.Migrations
 
             modelBuilder.Entity("RootedHearths.Api.Identity.ContactVerificationChallenge", b =>
                 {
+                    b.HasOne("RootedHearths.Api.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("RootedHearths.Api.Identity.PendingRegistration", b =>
+                {
+                    b.HasOne("RootedHearths.Api.Households.HouseholdInvitation", null)
+                        .WithMany()
+                        .HasForeignKey("InvitationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
                     b.HasOne("RootedHearths.Api.Identity.ApplicationUser", null)
                         .WithMany()
                         .HasForeignKey("UserId")

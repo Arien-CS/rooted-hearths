@@ -1,0 +1,27 @@
+# Invitation-only account registration
+
+## Approved flow
+
+1. Recipient opens an unexpired household invitation. Existing users sign in and accept it separately.
+2. A new user supplies a display name, email and canonical phone number. Both contacts are required. The supplied contact or contacts targeted by the invitation must match.
+3. Create a temporary, passwordless Identity account and a pending registration only after rechecking invitation validity and issuer authorization.
+4. Prove control of both current contacts through independently delivered verification challenges, bound to the same pending registration session.
+5. After both proofs, choose a password. Finalize the account and invalidate the registration capability atomically, then allow normal sign-in.
+6. Accept the invitation in a separate authenticated transaction. Registration alone grants no household membership.
+
+## Database and sign-in foundation
+
+Existing users remain active by default. Identity must check account lifecycle in addition to its existing confirmed-email requirement. A pending account cannot store a password hash and must have an email, its normalized value and canonical phone number. Pending registration rows link one user and one invitation, have a unique digest of a registration capability and expire after 24 hours. Completion or cancellation clears the capability digest. Completion must occur before expiry. Removing a pending account cascades to its registration; physical invitation removal requires its registration record to be removed first.
+
+The database does not establish ownership or enforce cross-table completion conditions. The enrollment service must set pending state and create the registration in one transaction, and atomically clear pending state, set a validated password and consume the registration capability only after both contacts are confirmed.
+
+## Required before exposing enrollment endpoints
+
+- Generate a random 32-byte browser capability and store only its SHA-256 digest. Keep the capability distinct from login cookies and invitation/contact tokens. Bind verification and password creation to the originating enrollment session; clicking a forwarded email link alone must not finalize an account.
+- Recheck the invitation's current issuer permissions, household, expiry, revocation and consumption during start and finalization. A 24-hour registration never extends the invitation's lifetime.
+- Serialize account/registration creation and cleanup; prevent an expired unfinished account from permanently reserving an email. Existing active accounts require sign-in, not password replacement. Expired or cancelled pending users and their verification data must be safely cleaned up before enabling new registration. Identity currently requires unique email through its user validator; do not silently overwrite existing accounts.
+- Use generic public failure messages, rate limits, CSRF protections, secure cookies, no-store responses and independent contact delivery. The pending capability grants only enrollment operations, not household or application access.
+- Require both verified contacts even when an invitation specifies only one. Existing development accounts are grandfathered; existing authentication rules remain.
+- Prevent pending users from being granted ordinary sessions or memberships by any future auth or recovery flow.
+
+This increment implements only persistence and the Identity sign-in gate. No enrollment service, endpoints, capability generation, actual email/SMS delivery, expiration cleanup, registration interface or invitation acceptance is enabled.

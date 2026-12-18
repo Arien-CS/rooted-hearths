@@ -32,6 +32,8 @@ public class RootedHearthsDbContext
     public DbSet<ContactVerificationAuditEvent> ContactVerificationAuditEvents
         => Set<ContactVerificationAuditEvent>();
 
+    public DbSet<PendingRegistration> PendingRegistrations => Set<PendingRegistration>();
+
     protected override void OnModelCreating(
         ModelBuilder builder)
     {
@@ -43,8 +45,22 @@ public class RootedHearthsDbContext
                 .IsRequired()
                 .HasMaxLength(100);
 
+            entity.Property(user => user.IsRegistrationPending)
+                .HasDefaultValue(false);
+
             entity.ToTable("AspNetUsers", table =>
             {
+                table.HasCheckConstraint(
+                    "ck_user_pending_registration",
+                    """
+                    NOT "IsRegistrationPending" OR
+                    ("PasswordHash" IS NULL
+                    AND "Email" IS NOT NULL AND "Email" ~ '[^[:space:]]'
+                    AND "NormalizedEmail" IS NOT NULL AND "NormalizedEmail" ~ '[^[:space:]]'
+                    AND "PhoneNumber" IS NOT NULL
+                    AND "PhoneNumber" ~ '^[+][1-9][0-9]{1,14}$')
+                    """);
+
                 table.HasCheckConstraint(
                     "ck_user_verified_email",
                     """
@@ -74,6 +90,49 @@ public class RootedHearthsDbContext
                 .HasDatabaseName("UX_AspNetUsers_VerifiedPhone")
                 .IsUnique()
                 .HasFilter("\"PhoneNumberConfirmed\" = TRUE");
+        });
+
+        builder.Entity<PendingRegistration>(entity =>
+        {
+            entity.ToTable("pending_registrations", table =>
+            {
+                table.HasCheckConstraint("ck_registration_expiry",
+                    "expires_at_utc = created_at_utc + INTERVAL '24 hours'");
+                table.HasCheckConstraint("ck_registration_exclusive_state",
+                    "completed_at_utc IS NULL OR cancelled_at_utc IS NULL");
+                table.HasCheckConstraint("ck_registration_completion_time",
+                    """
+                    completed_at_utc IS NULL OR
+                    (completed_at_utc >= created_at_utc AND completed_at_utc < expires_at_utc)
+                    """);
+                table.HasCheckConstraint("ck_registration_cancellation_time",
+                    "cancelled_at_utc IS NULL OR cancelled_at_utc >= created_at_utc");
+                table.HasCheckConstraint("ck_registration_session_hash",
+                    """
+                    (completed_at_utc IS NULL AND cancelled_at_utc IS NULL
+                     AND session_token_hash IS NOT NULL AND session_token_hash ~ '^[0-9A-F]{64}$')
+                    OR ((completed_at_utc IS NOT NULL OR cancelled_at_utc IS NOT NULL)
+                        AND session_token_hash IS NULL)
+                    """);
+            });
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Id).HasColumnName("id");
+            entity.Property(item => item.UserId).HasColumnName("user_id");
+            entity.Property(item => item.InvitationId).HasColumnName("invitation_id");
+            entity.Property(item => item.SessionTokenHash).HasColumnName("session_token_hash").HasMaxLength(64);
+            entity.Property(item => item.CreatedAtUtc).HasColumnName("created_at_utc");
+            entity.Property(item => item.ExpiresAtUtc).HasColumnName("expires_at_utc");
+            entity.Property(item => item.CompletedAtUtc).HasColumnName("completed_at_utc");
+            entity.Property(item => item.CancelledAtUtc).HasColumnName("cancelled_at_utc");
+            entity.HasIndex(item => item.UserId).IsUnique();
+            entity.HasIndex(item => item.InvitationId).IsUnique();
+            entity.HasIndex(item => item.SessionTokenHash).IsUnique()
+                .HasFilter("session_token_hash IS NOT NULL");
+            entity.HasIndex(item => item.ExpiresAtUtc);
+            entity.HasOne<ApplicationUser>().WithMany().HasForeignKey(item => item.UserId)
+                .IsRequired().OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<HouseholdInvitation>().WithMany().HasForeignKey(item => item.InvitationId)
+                .IsRequired().OnDelete(DeleteBehavior.Restrict);
         });
 
         builder.Entity<ContactVerificationRateLimit>(entity =>

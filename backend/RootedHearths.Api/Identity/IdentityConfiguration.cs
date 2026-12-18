@@ -26,6 +26,7 @@ public static class IdentityConfiguration
                 // Account requirements
                 options.User.RequireUniqueEmail = true;
                 options.SignIn.RequireConfirmedEmail = true;
+                options.SignIn.RequireConfirmedAccount = true;
 
                 // Failed login protection
                 options.Lockout.AllowedForNewUsers = true;
@@ -35,6 +36,8 @@ public static class IdentityConfiguration
             })
             .AddEntityFrameworkStores<RootedHearthsDbContext>()
             .AddDefaultTokenProviders();
+
+        services.AddScoped<IUserConfirmation<ApplicationUser>, RegistrationAccountConfirmation>();
 
         services.ConfigureApplicationCookie(options =>
         {

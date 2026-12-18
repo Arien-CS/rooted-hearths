@@ -76,6 +76,9 @@ public class DatabaseIntegrationTests
         Assert.Contains(migrations, migration =>
             migration.EndsWith("_AddContactVerificationSafeguards"));
 
+        Assert.Contains(migrations, migration =>
+            migration.EndsWith("_AddInvitationRegistration"));
+
         Assert.Empty(
             await context.Database.GetPendingMigrationsAsync());
     }
@@ -1000,5 +1003,236 @@ public async Task DeletingReferencedRecords_IsRejected(
         user.PhoneNumber = phone;
         context.Users.Add(user);
         await AssertInvitationConstraintAsync(context, PostgresErrorCodes.CheckViolation);
+    }
+
+    private static ApplicationUser PendingAccount()
+    {
+        var email = $"pending-{Guid.NewGuid():N}@example.test";
+        return new ApplicationUser
+        {
+            Id = Guid.NewGuid(),
+            DisplayName = "Pending Registration Test",
+            Email = email,
+            NormalizedEmail = email.ToUpperInvariant(),
+            UserName = email,
+            NormalizedUserName = email.ToUpperInvariant(),
+            PhoneNumber = "+15551234567",
+            IsRegistrationPending = true
+        };
+    }
+
+    private static PendingRegistration NewRegistration(Guid userId, Guid invitationId)
+    {
+        var now = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        return new PendingRegistration
+        {
+            UserId = userId,
+            InvitationId = invitationId,
+            CreatedAtUtc = now,
+            ExpiresAtUtc = now.AddHours(PendingRegistration.LifetimeHours),
+            SessionTokenHash = Convert.ToHexString(SHA256.HashData(Guid.NewGuid().ToByteArray()))
+        };
+    }
+
+    private static async Task<PendingRegistration> SeedRegistrationAsync(RootedHearthsDbContext context)
+    {
+        var owner = await SeedMembershipAsync(context);
+        var invitation = NewInvitation(owner.HouseholdId, owner.UserId);
+        var pending = PendingAccount();
+
+        context.Users.Add(pending);
+        context.HouseholdInvitations.Add(invitation);
+        await context.SaveChangesAsync();
+
+        return NewRegistration(pending.Id, invitation.Id);
+    }
+
+    [Fact]
+    public async Task PendingRegistration_PersistsPasswordlessAccountAndSessionDigest()
+    {
+        await using var context = await CreateContextAsync();
+        await using var transaction = await context.Database.BeginTransactionAsync();
+        var registration = await SeedRegistrationAsync(context);
+
+        context.PendingRegistrations.Add(registration);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var stored = await context.PendingRegistrations.SingleAsync(item => item.Id == registration.Id);
+        var user = await context.Users.SingleAsync(item => item.Id == registration.UserId);
+        Assert.True(user.IsRegistrationPending);
+        Assert.Null(user.PasswordHash);
+        Assert.False(user.EmailConfirmed);
+        Assert.False(user.PhoneNumberConfirmed);
+        Assert.Equal(registration.SessionTokenHash, stored.SessionTokenHash);
+        Assert.Equal(registration.InvitationId, stored.InvitationId);
+        Assert.Equal(TimeSpan.FromHours(24), stored.ExpiresAtUtc - stored.CreatedAtUtc);
+        Assert.Null(stored.CompletedAtUtc);
+        Assert.Null(stored.CancelledAtUtc);
+    }
+
+    [Theory]
+    [InlineData("user")]
+    [InlineData("invitation")]
+    [InlineData("token")]
+    public async Task PendingRegistration_RejectsDuplicateBinding(string duplicate)
+    {
+        await using var context = await CreateContextAsync();
+        await using var transaction = await context.Database.BeginTransactionAsync();
+        var first = await SeedRegistrationAsync(context);
+        var second = await SeedRegistrationAsync(context);
+        context.PendingRegistrations.Add(first);
+        await context.SaveChangesAsync();
+
+        switch (duplicate)
+        {
+            case "user": second.UserId = first.UserId; break;
+            case "invitation": second.InvitationId = first.InvitationId; break;
+            case "token": second.SessionTokenHash = first.SessionTokenHash; break;
+        }
+
+        context.PendingRegistrations.Add(second);
+        await AssertInvitationConstraintAsync(context, PostgresErrorCodes.UniqueViolation);
+    }
+
+    [Theory]
+    [InlineData("missing-hash")]
+    [InlineData("malformed-hash")]
+    [InlineData("early-expiry")]
+    [InlineData("late-expiry")]
+    [InlineData("completion-before-creation")]
+    [InlineData("completion-at-expiry")]
+    [InlineData("cancellation-before-creation")]
+    [InlineData("completed-and-cancelled")]
+    [InlineData("terminal-with-hash")]
+    public async Task PendingRegistration_RejectsInconsistentState(string invalid)
+    {
+        await using var context = await CreateContextAsync();
+        await using var transaction = await context.Database.BeginTransactionAsync();
+        var registration = await SeedRegistrationAsync(context);
+
+        switch (invalid)
+        {
+            case "missing-hash": registration.SessionTokenHash = null; break;
+            case "malformed-hash": registration.SessionTokenHash = "not-a-digest"; break;
+            case "early-expiry": registration.ExpiresAtUtc = registration.CreatedAtUtc.AddHours(23); break;
+            case "late-expiry": registration.ExpiresAtUtc = registration.CreatedAtUtc.AddHours(25); break;
+            case "completion-before-creation":
+                registration.SessionTokenHash = null;
+                registration.CompletedAtUtc = registration.CreatedAtUtc.AddSeconds(-1); break;
+            case "completion-at-expiry":
+                registration.SessionTokenHash = null;
+                registration.CompletedAtUtc = registration.ExpiresAtUtc; break;
+            case "cancellation-before-creation":
+                registration.SessionTokenHash = null;
+                registration.CancelledAtUtc = registration.CreatedAtUtc.AddSeconds(-1); break;
+            case "completed-and-cancelled":
+                registration.SessionTokenHash = null;
+                registration.CompletedAtUtc = registration.CreatedAtUtc;
+                registration.CancelledAtUtc = registration.CreatedAtUtc; break;
+            case "terminal-with-hash":
+                registration.CancelledAtUtc = registration.CreatedAtUtc; break;
+            default: throw new ArgumentOutOfRangeException(nameof(invalid));
+        }
+
+        context.PendingRegistrations.Add(registration);
+        await AssertInvitationConstraintAsync(context, PostgresErrorCodes.CheckViolation);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PendingRegistration_TerminalRecordsRequireNoSessionDigest(bool completed)
+    {
+        await using var context = await CreateContextAsync();
+        await using var transaction = await context.Database.BeginTransactionAsync();
+        var registration = await SeedRegistrationAsync(context);
+        registration.SessionTokenHash = null;
+        if (completed)
+        {
+            registration.CompletedAtUtc = registration.CreatedAtUtc.AddMinutes(1);
+            var account = await context.Users.SingleAsync(item => item.Id == registration.UserId);
+            account.IsRegistrationPending = false;
+            account.EmailConfirmed = true;
+            account.PhoneNumberConfirmed = true;
+            account.PasswordHash = "fictional-test-hash";
+        }
+        else
+        {
+            registration.CancelledAtUtc = registration.ExpiresAtUtc;
+        }
+
+        context.PendingRegistrations.Add(registration);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var stored = await context.PendingRegistrations.SingleAsync(item => item.Id == registration.Id);
+        Assert.Null(stored.SessionTokenHash);
+        Assert.Equal(registration.CompletedAtUtc, stored.CompletedAtUtc);
+        Assert.Equal(registration.CancelledAtUtc, stored.CancelledAtUtc);
+    }
+
+    [Theory]
+    [InlineData("password")]
+    [InlineData("no-email")]
+    [InlineData("no-normalized-email")]
+    [InlineData("no-phone")]
+    [InlineData("malformed-phone")]
+    public async Task PendingAccounts_RequireContactsAndRejectPassword(string invalid)
+    {
+        await using var context = await CreateContextAsync();
+        await using var transaction = await context.Database.BeginTransactionAsync();
+
+        var user = PendingAccount();
+        switch (invalid)
+        {
+            case "password": user.PasswordHash = "fictional-not-a-password-hash"; break;
+            case "no-email": user.Email = null; break;
+            case "no-normalized-email": user.NormalizedEmail = null; break;
+            case "no-phone": user.PhoneNumber = null; break;
+            case "malformed-phone": user.PhoneNumber = "5551234567"; break;
+            default: throw new ArgumentOutOfRangeException(nameof(invalid));
+        }
+
+        context.Users.Add(user);
+        await AssertInvitationConstraintAsync(context, PostgresErrorCodes.CheckViolation);
+    }
+
+    [Fact]
+    public async Task PendingRegistration_UserDeletionRemovesEnrollmentButNotInvitation()
+    {
+        await using var context = await CreateContextAsync();
+        await using var transaction = await context.Database.BeginTransactionAsync();
+        var registration = await SeedRegistrationAsync(context);
+        context.PendingRegistrations.Add(registration);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        await context.Users.Where(item => item.Id == registration.UserId).ExecuteDeleteAsync();
+
+        Assert.False(await context.PendingRegistrations.AnyAsync(item => item.Id == registration.Id));
+        Assert.True(await context.HouseholdInvitations.AnyAsync(item => item.Id == registration.InvitationId));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PendingRegistration_RejectsMissingForeignKeys(bool missingUser)
+    {
+        await using var context = await CreateContextAsync();
+        await using var transaction = await context.Database.BeginTransactionAsync();
+        var registration = await SeedRegistrationAsync(context);
+
+        if (missingUser)
+        {
+            registration.UserId = Guid.NewGuid();
+        }
+        else
+        {
+            registration.InvitationId = Guid.NewGuid();
+        }
+
+        context.PendingRegistrations.Add(registration);
+        await AssertInvitationConstraintAsync(context, PostgresErrorCodes.ForeignKeyViolation);
     }
 }
