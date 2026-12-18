@@ -154,6 +154,153 @@ public class HouseholdInvitationService(
         return InvitationOperationStatus.Success;
     }
 
+    /// <summary>
+    /// Accepts an invitation for an already-authenticated, active recipient.
+    /// The caller must derive recipientUserId from the authenticated principal,
+    /// never from request data. There is no public endpoint in this increment.
+    /// </summary>
+    public async Task<InvitationAcceptanceResult> AcceptAsync(
+        Guid recipientUserId, string? token, CancellationToken cancellationToken = default)
+    {
+        if (recipientUserId == Guid.Empty || token is not { Length: 43 }
+            || token.Any(character => !(char.IsAsciiLetterOrDigit(character)
+                || character is '-' or '_')))
+        {
+            return new(InvitationAcceptanceStatus.Unavailable);
+        }
+
+        var digest = HashToken(token);
+        await using var transaction = await database.Database.BeginTransactionAsync(
+            System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+
+        // Pending recipients cannot authenticate. Reject them before taking
+        // the two-active-user lock sequence, then repeat the check under lock.
+        if (!await database.Users.AnyAsync(item => item.Id == recipientUserId
+            && !item.IsRegistrationPending && item.PasswordHash != null && item.EmailConfirmed,
+            cancellationToken))
+        {
+            return new(InvitationAcceptanceStatus.Unavailable);
+        }
+
+        var candidate = await database.HouseholdInvitations.AsNoTracking()
+            .Where(item => item.TokenHash == digest)
+            .Select(item => new { item.Id, item.HouseholdId, item.CreatedByUserId })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (candidate is null)
+        {
+            return new(InvitationAcceptanceStatus.Unavailable);
+        }
+
+        // Lock both active accounts in database UUID order before household
+        // locks. This serializes acceptances and existing account/household
+        // mutations, including simultaneous cross-invitations.
+        var accounts = await database.Users.FromSqlInterpolated(
+            $"""
+            SELECT u.* FROM "AspNetUsers" AS u
+            WHERE u."Id" = {recipientUserId} OR u."Id" = {candidate.CreatedByUserId}
+            ORDER BY u."Id"
+            FOR UPDATE OF u
+            """).AsNoTracking().ToListAsync(cancellationToken);
+        var recipient = accounts.SingleOrDefault(item => item.Id == recipientUserId);
+        var issuer = accounts.SingleOrDefault(item => item.Id == candidate.CreatedByUserId);
+        if (recipient is null || recipient.IsRegistrationPending
+            || string.IsNullOrWhiteSpace(recipient.PasswordHash) || !recipient.EmailConfirmed
+            || issuer is null || issuer.IsRegistrationPending)
+        {
+            return new(InvitationAcceptanceStatus.Unavailable);
+        }
+
+        var authorization = await LockManagerMembershipAsync(
+            candidate.CreatedByUserId, candidate.HouseholdId, cancellationToken);
+        if (authorization != InvitationOperationStatus.Success)
+        {
+            return new(InvitationAcceptanceStatus.Unavailable);
+        }
+
+        var invitations = await database.HouseholdInvitations.FromSqlInterpolated(
+            $"""
+            SELECT i.* FROM household_invitations AS i
+            WHERE i.id = {candidate.Id} AND i.household_id = {candidate.HouseholdId}
+                AND i.created_by_user_id = {candidate.CreatedByUserId}
+                AND i.token_hash = {digest}
+            FOR UPDATE OF i
+            """).AsNoTracking().ToListAsync(cancellationToken);
+
+        var invitation = invitations.SingleOrDefault();
+        var now = DateTimeOffset.UtcNow;
+        if (invitation is null || now < invitation.CreatedAtUtc || now >= invitation.ExpiresAtUtc
+            || invitation.AcceptedAtUtc is not null || invitation.RevokedAtUtc is not null
+            || !ContactVerificationPolicy.MatchesVerifiedRecipient(recipient,
+                invitation.NormalizedEmail, invitation.PhoneNumber, normalizer))
+        {
+            return new(InvitationAcceptanceStatus.Unavailable);
+        }
+
+        // Even a revoked or inactive membership requires a separate explicit
+        // management workflow. An invitation cannot overwrite an existing role
+        // or silently reinstate access.
+        if (await database.HouseholdMemberships.AnyAsync(item =>
+            item.HouseholdId == invitation.HouseholdId && item.UserId == recipientUserId,
+            cancellationToken))
+        {
+            return new(InvitationAcceptanceStatus.MembershipExists);
+        }
+
+        var householdName = await database.Households.AsNoTracking()
+            .Where(item => item.Id == invitation.HouseholdId && item.DeletedAtUtc == null)
+            .Select(item => item.Name).SingleOrDefaultAsync(cancellationToken);
+        if (householdName is null)
+        {
+            return new(InvitationAcceptanceStatus.Unavailable);
+        }
+
+        // Follow HouseholdService's exact, case-insensitive duplicate-name rule.
+        var pattern = householdName.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+        if (await database.HouseholdMemberships.AnyAsync(item =>
+            item.UserId == recipientUserId && item.Status == MembershipStatus.Active
+            && item.Household.DeletedAtUtc == null
+            && EF.Functions.ILike(item.Household.Name, pattern, "\\"), cancellationToken))
+        {
+            return new(InvitationAcceptanceStatus.DuplicateName);
+        }
+
+        now = DateTimeOffset.UtcNow;
+        now = now.AddTicks(-(now.Ticks % 10));
+        if (now < invitation.CreatedAtUtc || now >= invitation.ExpiresAtUtc)
+        {
+            return new(InvitationAcceptanceStatus.Unavailable);
+        }
+
+        // Both the invitation and membership are changed in one transaction.
+        // No data is returned for an unverified or otherwise unavailable invite.
+        var consumed = await database.HouseholdInvitations.Where(item =>
+            item.Id == invitation.Id && item.TokenHash == digest
+            && item.AcceptedAtUtc == null && item.RevokedAtUtc == null
+            && item.CreatedAtUtc <= now && item.ExpiresAtUtc > now)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(item => item.AcceptedAtUtc, (DateTimeOffset?)now)
+                .SetProperty(item => item.AcceptedByUserId, (Guid?)recipientUserId),
+                cancellationToken);
+        if (consumed != 1)
+        {
+            return new(InvitationAcceptanceStatus.Unavailable);
+        }
+
+        var member = new HouseholdMembership
+        {
+            HouseholdId = invitation.HouseholdId,
+            UserId = recipientUserId,
+            Role = HouseholdRole.Member,
+            Status = MembershipStatus.Active,
+            JoinedAtUtc = now
+        };
+        database.HouseholdMemberships.Add(member);
+        await database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return new(InvitationAcceptanceStatus.Accepted,
+            new HouseholdSummary(invitation.HouseholdId, householdName, HouseholdRole.Member.ToString()));
+    }
+
     // Acceptance must hash the exact supplied token using the same algorithm.
     public static string HashToken(string token) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
@@ -231,3 +378,15 @@ public record InvitationCreatedResponse(HouseholdInvitationSummary Invitation, s
     // Avoid exposing a raw token when accidentally formatted as a string.
     public override string ToString() => $"{nameof(InvitationCreatedResponse)} (token redacted)";
 }
+
+
+public enum InvitationAcceptanceStatus
+{
+    Accepted,
+    Unavailable,
+    MembershipExists,
+    DuplicateName
+}
+
+public sealed record InvitationAcceptanceResult(
+    InvitationAcceptanceStatus Status, HouseholdSummary? Household = null);

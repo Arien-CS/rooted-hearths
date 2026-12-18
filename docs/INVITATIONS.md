@@ -50,3 +50,10 @@ Before enabling verification:
 - Use existing ASP.NET Core Identity protections where possible and review persistent challenge state before implementing it. Keep any verification secrets and provider credentials out of source control and logs.
 - Enforce uniqueness of verified contact claims under concurrent verification, without letting unverified claims permanently reserve another person's address or number. Define account recovery and contact-change behavior before enabling phone sign-in.
 - Recheck the confirmed contact values inside the acceptance transaction, alongside issuer permissions, household state and invitation validity. A verified contact is necessary but not sufficient to authorize membership.
+
+
+## Invitation acceptance service
+
+The backend-only `HouseholdInvitationService.AcceptAsync` requires the caller to supply the authenticated principal's user ID, not an ID from request data. It verifies that the account is active, password-backed and email-confirmed, and that every targeted contact matches a verified value. The exact invitation token is hashed for lookup. Both active account rows are locked in database UUID order before rechecking the issuer's active owner/administrator membership, active household and invitation. Expiration, revocation or prior acceptance prevent consumption.
+
+Acceptance consumes the invitation and creates an active Member membership in one transaction. The existing household-name duplicate check also applies to the recipient at acceptance. An existing membership of any state is left unchanged, including inactive or revoked memberships; reactivation or promotion must be a separate authorized management action. The household summary is returned only after successful acceptance. No public endpoint or token-sharing URL is introduced by this increment.

@@ -3690,4 +3690,262 @@ public class AuthenticationIntegrationTests
         }
     }
 
+
+    private static async Task<InvitationAcceptanceResult> AcceptTestInvitationAsync(
+        WebApplicationFactory<Program> factory, Guid userId, string? token)
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        var provider = scope.ServiceProvider;
+        var service = new HouseholdInvitationService(
+            provider.GetRequiredService<RootedHearthsDbContext>(),
+            provider.GetRequiredService<ILookupNormalizer>());
+        return await service.AcceptAsync(userId, token);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task InvitationAcceptance_RequiresVerifiedTargetsAndCreatesOnlyMember(
+        bool targetEmail, bool targetPhone)
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        using var client = factory.CreateClient();
+        var ownerEmail = await CreateTestUserAsync(factory);
+        var email = await CreateTestUserAsync(factory);
+        var otherEmail = await CreateTestUserAsync(factory);
+        const string phone = "+12025550161";
+
+        try
+        {
+            var userId = await SetTestContactsAsync(factory, email, true, phone, true);
+            var otherId = await SetTestContactsAsync(factory, otherEmail, true, "+12025550162", true);
+            var csrf = await LoginForInvitationAsync(client, ownerEmail);
+            var household = await CreateInvitationTestHouseholdAsync(client, csrf, "Invitation Acceptance Test");
+            var invite = await CreateInvitationAsync(client, csrf,
+                $"/api/households/{household.Id}/invitations",
+                new { Email = targetEmail ? email.ToUpperInvariant() : null,
+                    PhoneNumber = targetPhone ? phone : null });
+
+            var wrongRecipient = await AcceptTestInvitationAsync(factory, otherId, invite.Token);
+            Assert.Equal(InvitationAcceptanceStatus.Unavailable, wrongRecipient.Status);
+            Assert.Null(wrongRecipient.Household);
+            Assert.Equal(InvitationAcceptanceStatus.Unavailable,
+                (await AcceptTestInvitationAsync(factory, userId, "not-a-token")).Status);
+
+            // Two attempts race for the same invitation. Only one may create
+            // membership and record acceptance.
+            var results = await Task.WhenAll(
+                AcceptTestInvitationAsync(factory, userId, invite.Token),
+                AcceptTestInvitationAsync(factory, userId, invite.Token));
+            var accepted = Assert.Single(results, item => item.Status == InvitationAcceptanceStatus.Accepted);
+            Assert.Null(Assert.Single(results,
+                item => item.Status == InvitationAcceptanceStatus.Unavailable).Household);
+            Assert.NotNull(accepted.Household);
+            Assert.Equal(household.Id, accepted.Household.Id);
+            Assert.Equal("Member", accepted.Household.Role);
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var member = await database.HouseholdMemberships.AsNoTracking()
+                .SingleAsync(item => item.UserId == userId && item.HouseholdId == household.Id);
+            Assert.Equal(HouseholdRole.Member, member.Role);
+            Assert.Equal(MembershipStatus.Active, member.Status);
+            var persisted = await database.HouseholdInvitations.AsNoTracking()
+                .SingleAsync(item => item.Id == invite.Invitation.Id);
+            Assert.Equal<Guid?>(userId, persisted.AcceptedByUserId);
+            Assert.Equal<DateTimeOffset?>(member.JoinedAtUtc, persisted.AcceptedAtUtc);
+            Assert.Null(persisted.RevokedAtUtc);
+            Assert.False(await database.HouseholdMemberships.AnyAsync(item =>
+                item.UserId == otherId && item.HouseholdId == household.Id));
+
+            using var recipientClient = factory.CreateClient();
+            await LoginForInvitationAsync(recipientClient, email);
+            var listed = await recipientClient.GetFromJsonAsync<HouseholdSummary[]>("/api/households");
+            Assert.NotNull(listed);
+            Assert.Equal(household.Id, Assert.Single(listed).Id);
+        }
+        finally
+        {
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, email);
+            await DeleteTestUserAsync(factory, otherEmail);
+        }
+    }
+
+    [Theory]
+    [InlineData("UnverifiedPhone", InvitationAcceptanceStatus.Unavailable)]
+    [InlineData("UnverifiedEmail", InvitationAcceptanceStatus.Unavailable)]
+    [InlineData("OneContactMismatch", InvitationAcceptanceStatus.Unavailable)]
+    [InlineData("Expired", InvitationAcceptanceStatus.Unavailable)]
+    [InlineData("Revoked", InvitationAcceptanceStatus.Unavailable)]
+    [InlineData("IssuerRevoked", InvitationAcceptanceStatus.Unavailable)]
+    [InlineData("HouseholdDeleted", InvitationAcceptanceStatus.Unavailable)]
+    [InlineData("ActiveMembership", InvitationAcceptanceStatus.MembershipExists)]
+    [InlineData("RevokedMembership", InvitationAcceptanceStatus.MembershipExists)]
+    [InlineData("InactiveMembership", InvitationAcceptanceStatus.MembershipExists)]
+    [InlineData("DuplicateName", InvitationAcceptanceStatus.DuplicateName)]
+    public async Task InvitationAcceptance_RejectsInvalidStateWithoutConsumingInvite(
+        string state, InvitationAcceptanceStatus expected)
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        using var client = factory.CreateClient();
+        var ownerEmail = await CreateTestUserAsync(factory);
+        var email = await CreateTestUserAsync(factory);
+        const string phone = "+12025550163";
+
+        try
+        {
+            var recipientId = await SetTestContactsAsync(factory, email,
+                state != "UnverifiedEmail", phone, state != "UnverifiedPhone");
+            var csrf = await LoginForInvitationAsync(client, ownerEmail);
+            var household = await CreateInvitationTestHouseholdAsync(client, csrf, "Acceptance State %_ Test");
+            var path = $"/api/households/{household.Id}/invitations";
+            var invite = await CreateInvitationAsync(client, csrf, path,
+                new { Email = email, PhoneNumber = state == "OneContactMismatch" ? "+12025550164" : phone });
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var ownerId = await database.Users.Where(item => item.Email == ownerEmail)
+                .Select(item => item.Id).SingleAsync();
+            MembershipStatus? existingStatus = null;
+
+            switch (state)
+            {
+                case "Expired":
+                    var created = DateTimeOffset.UtcNow.AddHours(-49);
+                    await database.HouseholdInvitations.Where(item => item.Id == invite.Invitation.Id)
+                        .ExecuteUpdateAsync(setters => setters
+                            .SetProperty(item => item.CreatedAtUtc, created)
+                            .SetProperty(item => item.ExpiresAtUtc, created.AddHours(48)));
+                    break;
+                case "Revoked":
+                    using (var response = await SendApiRequestAsync(client, HttpMethod.Post,
+                        $"{path}/{invite.Invitation.Id}/revoke", csrf))
+                    {
+                        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+                    }
+                    break;
+                case "IssuerRevoked":
+                    await database.HouseholdMemberships.Where(item =>
+                        item.HouseholdId == household.Id && item.UserId == ownerId)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(
+                            item => item.Status, MembershipStatus.Revoked));
+                    break;
+                case "HouseholdDeleted":
+                    using (var response = await SendApiRequestAsync(client, HttpMethod.Post,
+                        $"/api/households/{household.Id}/delete", csrf,
+                        new { ConfirmationName = household.Name }))
+                    {
+                        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+                    }
+                    break;
+                case "ActiveMembership":
+                case "RevokedMembership":
+                case "InactiveMembership":
+                    existingStatus = state == "ActiveMembership" ? MembershipStatus.Active
+                        : state == "RevokedMembership" ? MembershipStatus.Revoked : MembershipStatus.Inactive;
+                    database.HouseholdMemberships.Add(new HouseholdMembership
+                    {
+                        HouseholdId = household.Id,
+                        UserId = recipientId,
+                        Role = HouseholdRole.Administrator,
+                        Status = existingStatus.Value
+                    });
+                    await database.SaveChangesAsync();
+                    break;
+                case "DuplicateName":
+                    var householdService = new HouseholdService(database);
+                    Assert.NotNull(await householdService.CreateAsync(recipientId, household.Name.ToUpperInvariant()));
+                    break;
+                case "UnverifiedEmail":
+                case "UnverifiedPhone":
+                case "OneContactMismatch":
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(state));
+            }
+
+            var result = await AcceptTestInvitationAsync(factory, recipientId, invite.Token);
+            Assert.Equal(expected, result.Status);
+            Assert.Null(result.Household);
+            var record = await database.HouseholdInvitations.AsNoTracking()
+                .SingleAsync(item => item.Id == invite.Invitation.Id);
+            Assert.Null(record.AcceptedAtUtc);
+            Assert.Null(record.AcceptedByUserId);
+
+            var existing = await database.HouseholdMemberships.AsNoTracking().SingleOrDefaultAsync(
+                item => item.HouseholdId == household.Id && item.UserId == recipientId);
+            if (existingStatus is not null)
+            {
+                Assert.NotNull(existing);
+                Assert.Equal(existingStatus.Value, existing.Status);
+                Assert.Equal(HouseholdRole.Administrator, existing.Role);
+            }
+            else
+            {
+                Assert.Null(existing);
+            }
+        }
+        finally
+        {
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestHouseholdsAsync(factory, email);
+            await DeleteTestUserAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, email);
+        }
+    }
+
+    [Fact]
+    public async Task InvitationAcceptance_PendingAccountMustActivateFirst()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        using var client = factory.CreateClient();
+        var ownerEmail = await CreateTestUserAsync(factory);
+        var email = $"invite-activation-{Guid.NewGuid():N}@example.test";
+        const string phone = "+12025550165";
+
+        try
+        {
+            var csrf = await LoginForInvitationAsync(client, ownerEmail);
+            var household = await CreateInvitationTestHouseholdAsync(client, csrf, "Activated Recipient Test");
+            var invite = await CreateInvitationAsync(client, csrf,
+                $"/api/households/{household.Id}/invitations", new { Email = email, PhoneNumber = phone });
+            var capability = Assert.IsType<RegistrationCapability>(
+                (await BeginTestRegistrationAsync(factory, invite.Token, email, phone)).Capability);
+            var userId = await SetTestContactsAsync(factory, email, true, phone, true);
+
+            Assert.Equal(InvitationAcceptanceStatus.Unavailable,
+                (await AcceptTestInvitationAsync(factory, userId, invite.Token)).Status);
+            Assert.Equal(RegistrationActivationStatus.Activated,
+                await ActivateTestRegistrationAsync(factory, capability.RegistrationId, capability.Secret,
+                    "Fictional Invitation Password 2026"));
+            Assert.Equal(InvitationAcceptanceStatus.Unavailable,
+                (await AcceptTestInvitationAsync(factory, userId, capability.Secret)).Status);
+            var accepted = await AcceptTestInvitationAsync(factory, userId, invite.Token);
+            Assert.Equal(InvitationAcceptanceStatus.Accepted, accepted.Status);
+            Assert.Equal("Member", accepted.Household?.Role);
+        }
+        finally
+        {
+            // Acceptance references the recipient, while the completed
+            // registration references the invitation. Remove that fixture row
+            // first, then the household and users in FK-safe order.
+            await using (var scope = factory.Services.CreateAsyncScope())
+            {
+                var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+                var users = database.Users.Where(item => item.Email == email).Select(item => item.Id);
+                await database.PendingRegistrations.Where(item => users.Contains(item.UserId))
+                    .ExecuteDeleteAsync();
+            }
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, email);
+            await DeleteTestUserAsync(factory, ownerEmail);
+        }
+    }
+
 }
