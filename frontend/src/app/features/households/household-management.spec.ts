@@ -389,12 +389,18 @@ describe('HouseholdManagement', () => {
 
     const options: NodeListOf<HTMLButtonElement> =
       fixture.nativeElement.querySelectorAll('.household-option');
+    expect(fixture.nativeElement.textContent).toContain('Switch household');
+    expect(options).toHaveLength(2);
     options[1].click();
     fixture.detectChanges();
 
     expect(saveSelection).toHaveBeenCalledWith(userId, secondHousehold.id);
     expect(fixture.nativeElement.querySelector('.selected-household h3').textContent)
       .toContain(secondHousehold.name);
+    expect(options[1].getAttribute('aria-pressed')).toBe('true');
+
+    click('.dashboard-back');
+    expect(navigateByUrl).toHaveBeenCalledWith('/dashboard');
   });
 
   it('should clear a stale selection when there are no accessible households', () => {

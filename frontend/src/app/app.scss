@@ -5,7 +5,7 @@
 }
 
 .brand-header {
-  padding: 24px;
+  padding: 28px 24px 12px;
   text-align: center;
 }
 
@@ -13,13 +13,14 @@
   margin: 0;
   font-family: Georgia, serif;
   font-weight: 500;
+  letter-spacing: 0.015em;
   font-size: clamp(1.8rem, 4vw, 2.6rem);
 }
 
 .app-content {
   display: grid;
   place-items: center;
-  padding: 24px;
+  padding: 20px clamp(16px, 4vw, 32px) 32px;
 }
 
 router-outlet {
@@ -30,7 +31,7 @@ router-outlet {
   padding: 12px;
   text-align: center;
   font-size: 0.8rem;
-  color: var(--rh-muted);
+  color: var(--rh-shell-muted);
 }
 
 .connection-footer button {

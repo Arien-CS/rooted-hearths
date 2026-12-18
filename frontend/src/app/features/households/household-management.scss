@@ -25,13 +25,13 @@
 }
 
 .secondary-button {
-  background: transparent;
+  background: var(--rh-input);
   border: 1px solid var(--rh-border);
-  color: var(--rh-text);
+  color: var(--rh-accent);
 }
 
 .secondary-button:hover:not(:disabled) {
-  background: var(--rh-background);
+  background: var(--rh-subtle);
 }
 
 .household-option {
@@ -44,34 +44,43 @@
   margin-bottom: 10px;
   padding: 16px;
 
-  background: var(--rh-surface);
+  background: var(--rh-input);
   color: var(--rh-text);
   border: 1px solid var(--rh-border);
   text-align: left;
 }
 
 .household-option:hover:not(:disabled) {
-  background: var(--rh-background);
+  background: var(--rh-subtle);
 }
 
 .household-option.selected {
-  background: var(--rh-background);
-  border: 2px solid var(--rh-accent);
+  background: var(--rh-selected);
+  border-color: var(--rh-accent);
+  box-shadow: inset 0 0 0 1px var(--rh-accent);
+}
+
+.household-option span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .household-option small {
+  flex-shrink: 0;
   color: var(--rh-muted);
 }
 
 .selected-household {
-  background: var(--rh-background);
-  border-radius: 12px;
-  padding: 16px;
+  background: var(--rh-subtle);
+  border: 1px solid var(--rh-border);
+  border-radius: 14px;
+  padding: 18px;
   margin: 20px 0;
 }
 
 .selected-household h3 {
   margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .selected-household p {
@@ -132,18 +141,22 @@ form {
 
 .danger-outline {
   background: var(--rh-surface);
-  color: #a32c2c;
-  border: 1px solid #a32c2c;
+  color: var(--rh-error);
+  border: 1px solid var(--rh-error);
+}
+
+.danger-outline:hover:not(:disabled) {
+  background: var(--rh-subtle);
 }
 
 .danger-button {
-  background: #a32c2c;
-  color: #fff;
-  border: 1px solid #a32c2c;
+  background: var(--rh-danger);
+  color: var(--rh-on-danger);
+  border: 1px solid var(--rh-danger);
 }
 
 .danger-button:hover:not(:disabled) {
-  background: #812020;
+  background: var(--rh-danger-hover);
 }
 
 .deleted-household {

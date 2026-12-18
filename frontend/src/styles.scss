@@ -1,17 +1,30 @@
 /* You can add global styles to this file, and also import other style files */
 :root {
-  --rh-background: #f7f4ee;
-  --rh-surface: #ffffff;
-  --rh-text: #29372e;
-  --rh-muted: #626a61;
-  --rh-accent: #466653;
-  --rh-accent-hover: #34513f;
-  --rh-border: #d9ded5;
-  --rh-error: #a33131;
+  --rh-background: #18334e;
+  --rh-shell-glow: #416b89;
+  --rh-shell-text: #fcf0de;
+  --rh-shell-muted: #e0ecf3;
+  --rh-surface: #f5ebdc;
+  --rh-subtle: #dce8ee;
+  --rh-selected: #c9ddeb;
+  --rh-input: #fff9ee;
+  --rh-text: #18344f;
+  --rh-muted: #4b6276;
+  --rh-accent: #2b5f88;
+  --rh-accent-hover: #214969;
+  --rh-on-accent: #fff9ee;
+  --rh-border: #647b8e;
+  --rh-card-border: #e5d5bf;
+  --rh-focus: #add8ff;
+  --rh-error: #9a3339;
+  --rh-danger: #a63941;
+  --rh-danger-hover: #8f2934;
+  --rh-on-danger: #ffffff;
   --rh-radius: 20px;
+  --rh-shadow: rgb(6 22 38 / 26%);
 
   font-family: system-ui, sans-serif;
-  color: var(--rh-text);
+  color: var(--rh-shell-text);
   background: var(--rh-background);
 }
 
@@ -22,6 +35,7 @@
 body {
   margin: 0;
   min-height: 100dvh;
+  background: radial-gradient(ellipse at 50% 0%, var(--rh-shell-glow), var(--rh-background) 74%) fixed;
 }
 
 button,
@@ -30,19 +44,21 @@ input {
 }
 
 .rh-card {
+  --rh-focus: var(--rh-accent);
+  color: var(--rh-text);
   width: 100%;
   max-width: 420px;
   padding: clamp(24px, 5vw, 40px);
   background: var(--rh-surface);
-  border: 1px solid var(--rh-border);
+  border: 1px solid var(--rh-card-border);
   border-radius: var(--rh-radius);
-  box-shadow: 0 12px 40px rgb(41 55 46 / 7%);
+  box-shadow: 0 16px 48px var(--rh-shadow);
 }
 
 .rh-card h2 {
   margin-top: 0;
   font-family: Georgia, serif;
-  font-size: 2rem;
+  font-size: clamp(1.7rem, 4.5vw, 2rem);
   font-weight: 500;
 }
 
@@ -62,7 +78,7 @@ input {
   border: 1px solid var(--rh-border);
   border-radius: 10px;
   color: var(--rh-text);
-  background: var(--rh-surface);
+  background: var(--rh-input);
 }
 
 button {
@@ -70,7 +86,7 @@ button {
   border: 0;
   border-radius: 10px;
   background: var(--rh-accent);
-  color: white;
+  color: var(--rh-on-accent);
   font-weight: 600;
   cursor: pointer;
   transition: background 150ms ease;
@@ -87,7 +103,7 @@ button:disabled {
 
 input:focus-visible,
 button:focus-visible {
-  outline: 3px solid var(--rh-accent);
+  outline: 3px solid var(--rh-focus);
   outline-offset: 3px;
 }
 

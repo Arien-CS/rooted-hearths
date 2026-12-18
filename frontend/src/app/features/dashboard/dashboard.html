@@ -45,22 +45,6 @@
         <h4>{{ household.name }}</h4>
         <p>{{ household.role }}</p>
       </div>
-
-      @if (households().length > 1) {
-        <h3>Switch household</h3>
-        @for (item of households(); track item.id) {
-          <button
-            type="button"
-            class="household-option"
-            [class.selected]="selectedId() === item.id"
-            [attr.aria-pressed]="selectedId() === item.id"
-            [disabled]="busy()"
-            (click)="selectHousehold(item.id)">
-            <span>{{ item.name }}</span>
-            <small>{{ item.role }}</small>
-          </button>
-        }
-      }
     } @else {
       <p>You don't belong to any households yet.</p>
     }

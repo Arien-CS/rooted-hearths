@@ -1,6 +1,6 @@
 # Household management
 
-The authenticated dashboard shows the active household and links to the household management page at `/households`. Management handles creation, renaming, deletion and restoration. Both routes require an authenticated session.
+The authenticated dashboard shows the active household and links to the household management page at `/households`. Household switching is available only on the management page; the dashboard shows the active household read-only and provides Manage households, Sign out and future application shortcuts. Management also handles creation, renaming, deletion and restoration. Both routes require an authenticated session.
 
 ## Access and lifecycle
 

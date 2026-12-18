@@ -1,7 +1,7 @@
 <section class="rh-card household-card">
 
   <div class="dashboard-header">
-    <h2>Your households</h2>
+    <h2>Manage households</h2>
 
     <button
       type="button"
@@ -25,6 +25,10 @@
   @if (loading()) {
     <p role="status">Loading households...</p>
   } @else {
+
+    @if (households().length > 1) {
+      <h3>Switch household</h3>
+    }
 
     @for (household of households(); track household.id) {
       <button
