@@ -1854,4 +1854,362 @@ public class AuthenticationIntegrationTests
             await DeleteTestUserAsync(factory, email);
         }
     }
+
+    private static async Task<ContactChallengeConfirmStatus> ConfirmTestChallengeAsync(
+        WebApplicationFactory<Program> factory, Guid userId, Guid challengeId,
+        string? secret, VerificationClock clock)
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        var provider = scope.ServiceProvider;
+        var service = new ContactVerificationService(
+            provider.GetRequiredService<RootedHearthsDbContext>(),
+            provider.GetRequiredService<UserManager<ApplicationUser>>(),
+            provider.GetRequiredService<ILookupNormalizer>(),
+            new VerificationDelivery(), clock);
+
+        return await service.ConfirmAsync(userId, challengeId, secret);
+    }
+
+    [Fact]
+    public async Task ContactVerification_ConfirmsBothChannelsAndConsumesEachChallengeOnce()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        var email = await CreateTestUserAsync(factory);
+
+        try
+        {
+            var userId = await SetTestContactsAsync(factory, email);
+            var clock = new VerificationClock();
+            var delivery = new VerificationDelivery();
+
+            foreach (var channel in new[] { ContactVerificationChannel.Email, ContactVerificationChannel.Phone })
+            {
+                var issue = await IssueTestChallengeAsync(factory, userId, channel, delivery, clock);
+                Assert.Equal(ContactChallengeIssueStatus.Issued, issue.Status);
+            }
+
+            foreach (var message in delivery.Sent)
+            {
+                var confirmed = await ConfirmTestChallengeAsync(
+                    factory, userId, message.Id, message.Secret, clock);
+                Assert.Equal(ContactChallengeConfirmStatus.Confirmed, confirmed);
+
+                var replay = await ConfirmTestChallengeAsync(
+                    factory, userId, message.Id, message.Secret, clock);
+                Assert.Equal(ContactChallengeConfirmStatus.Unavailable, replay);
+            }
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var user = await database.Users.SingleAsync(item => item.Id == userId);
+            Assert.True(user.EmailConfirmed);
+            Assert.True(user.PhoneNumberConfirmed);
+            var rows = await database.ContactVerificationChallenges
+                .Where(item => item.UserId == userId).ToListAsync();
+            Assert.Equal(2, rows.Count);
+            Assert.All(rows, row => Assert.Equal(clock.Now, row.ConsumedAtUtc));
+        }
+        finally
+        {
+            await DeleteTestUserAsync(factory, email);
+        }
+    }
+
+    [Theory]
+    [InlineData(ContactVerificationChannel.Email, 30)]
+    [InlineData(ContactVerificationChannel.Phone, 5)]
+    public async Task ContactVerification_RejectsAChallengeAtItsExpiry(
+        ContactVerificationChannel channel, int lifetime)
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        var email = await CreateTestUserAsync(factory);
+
+        try
+        {
+            var userId = await SetTestContactsAsync(factory, email);
+            var clock = new VerificationClock();
+            var delivery = new VerificationDelivery();
+
+            var issue = await IssueTestChallengeAsync(factory, userId, channel, delivery, clock);
+            Assert.Equal(ContactChallengeIssueStatus.Issued, issue.Status);
+            var message = Assert.Single(delivery.Sent);
+            clock.Now = clock.Now.AddMinutes(lifetime);
+
+            Assert.Equal(ContactChallengeConfirmStatus.Unavailable,
+                await ConfirmTestChallengeAsync(factory, userId, message.Id, message.Secret, clock));
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var stored = await database.ContactVerificationChallenges.SingleAsync(item => item.Id == message.Id);
+            Assert.Null(stored.ConsumedAtUtc);
+            Assert.Equal(0, stored.FailedAttempts);
+            var user = await database.Users.SingleAsync(item => item.Id == userId);
+            Assert.False(user.EmailConfirmed);
+            Assert.False(user.PhoneNumberConfirmed);
+        }
+        finally
+        {
+            await DeleteTestUserAsync(factory, email);
+        }
+    }
+
+    [Fact]
+    public async Task ContactVerification_ExhaustedAttemptsRejectEvenTheCorrectCode()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        var email = await CreateTestUserAsync(factory);
+
+        try
+        {
+            var userId = await SetTestContactsAsync(factory, email);
+            var clock = new VerificationClock();
+            var delivery = new VerificationDelivery();
+
+            var issue = await IssueTestChallengeAsync(factory, userId,
+                ContactVerificationChannel.Phone, delivery, clock);
+            Assert.Equal(ContactChallengeIssueStatus.Issued, issue.Status);
+            var message = Assert.Single(delivery.Sent);
+
+            // Malformed attempts cannot bypass enforcement.
+            foreach (var invalid in new string?[] { null, "", "not-a-code", "1234567" })
+            {
+                Assert.Equal(ContactChallengeConfirmStatus.InvalidSecret,
+                    await ConfirmTestChallengeAsync(factory, userId, message.Id, invalid, clock));
+            }
+
+            // A distinct well-formed code can coincidentally be valid in another
+            // provider time step, so use a guaranteed malformed fifth attempt.
+            Assert.Equal(ContactChallengeConfirmStatus.AttemptsExhausted,
+                await ConfirmTestChallengeAsync(factory, userId, message.Id, "abcdef", clock));
+            Assert.Equal(ContactChallengeConfirmStatus.AttemptsExhausted,
+                await ConfirmTestChallengeAsync(factory, userId, message.Id, message.Secret, clock));
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var stored = await database.ContactVerificationChallenges.SingleAsync(item => item.Id == message.Id);
+            Assert.Equal(5, stored.FailedAttempts);
+            Assert.Null(stored.ConsumedAtUtc);
+            var user = await database.Users.SingleAsync(item => item.Id == userId);
+            Assert.False(user.PhoneNumberConfirmed);
+        }
+        finally
+        {
+            await DeleteTestUserAsync(factory, email);
+        }
+    }
+
+    [Fact]
+    public async Task ContactVerification_RejectsAnotherAccountAndSupersededEmailToken()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        var email = await CreateTestUserAsync(factory);
+        var otherEmail = await CreateTestUserAsync(factory);
+
+        try
+        {
+            var userId = await SetTestContactsAsync(factory, email);
+            var otherId = await SetTestContactsAsync(factory, otherEmail);
+            var clock = new VerificationClock();
+            var delivery = new VerificationDelivery();
+
+            var issued = await IssueTestChallengeAsync(factory, userId,
+                ContactVerificationChannel.Email, delivery, clock);
+            Assert.Equal(ContactChallengeIssueStatus.Issued, issued.Status);
+            var first = Assert.Single(delivery.Sent);
+
+            Assert.Equal(ContactChallengeConfirmStatus.NotFound,
+                await ConfirmTestChallengeAsync(factory, otherId, first.Id, first.Secret, clock));
+
+            clock.Now = clock.Now.AddSeconds(60);
+            var replaced = await IssueTestChallengeAsync(factory, userId,
+                ContactVerificationChannel.Email, delivery, clock);
+            Assert.Equal(ContactChallengeIssueStatus.Issued, replaced.Status);
+            var second = delivery.Sent[1];
+
+            Assert.Equal(ContactChallengeConfirmStatus.NotFound,
+                await ConfirmTestChallengeAsync(factory, userId, first.Id, first.Secret, clock));
+            Assert.Equal(ContactChallengeConfirmStatus.InvalidSecret,
+                await ConfirmTestChallengeAsync(factory, userId, second.Id, first.Secret, clock));
+            Assert.Equal(ContactChallengeConfirmStatus.Confirmed,
+                await ConfirmTestChallengeAsync(factory, userId, second.Id, second.Secret, clock));
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var record = await database.ContactVerificationChallenges.SingleAsync(item => item.Id == second.Id);
+            Assert.Equal(1, record.FailedAttempts);
+            Assert.Equal(clock.Now, record.ConsumedAtUtc);
+        }
+        finally
+        {
+            await DeleteTestUserAsync(factory, email);
+            await DeleteTestUserAsync(factory, otherEmail);
+        }
+    }
+
+    [Fact]
+    public async Task ContactVerification_RejectsChangedContactAndSecurityStamp()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        var email = await CreateTestUserAsync(factory);
+
+        try
+        {
+            var userId = await SetTestContactsAsync(factory, email);
+            var clock = new VerificationClock();
+            var delivery = new VerificationDelivery();
+
+            foreach (var channel in new[] { ContactVerificationChannel.Email, ContactVerificationChannel.Phone })
+            {
+                var issued = await IssueTestChallengeAsync(factory, userId, channel, delivery, clock);
+                Assert.Equal(ContactChallengeIssueStatus.Issued, issued.Status);
+            }
+
+            await SetTestContactsAsync(factory, email, phone: "+15551234568");
+            var phoneMessage = Assert.Single(delivery.Sent, item => item.Channel == ContactVerificationChannel.Phone);
+            Assert.Equal(ContactChallengeConfirmStatus.Unavailable,
+                await ConfirmTestChallengeAsync(factory, userId, phoneMessage.Id, phoneMessage.Secret, clock));
+
+            await using (var scope = factory.Services.CreateAsyncScope())
+            {
+                var manager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+                var user = await manager.FindByIdAsync(userId.ToString());
+                Assert.NotNull(user);
+                Assert.True((await manager.UpdateSecurityStampAsync(user)).Succeeded);
+            }
+
+            var emailMessage = Assert.Single(delivery.Sent, item => item.Channel == ContactVerificationChannel.Email);
+            Assert.Equal(ContactChallengeConfirmStatus.InvalidSecret,
+                await ConfirmTestChallengeAsync(factory, userId, emailMessage.Id, emailMessage.Secret, clock));
+
+            await using var verifyScope = factory.Services.CreateAsyncScope();
+            var database = verifyScope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var account = await database.Users.SingleAsync(item => item.Id == userId);
+            Assert.False(account.EmailConfirmed);
+            Assert.False(account.PhoneNumberConfirmed);
+        }
+        finally
+        {
+            await DeleteTestUserAsync(factory, email);
+        }
+    }
+
+    [Fact]
+    public async Task ContactVerification_ConcurrentConfirmationConsumesChallengeOnce()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        var email = await CreateTestUserAsync(factory);
+
+        try
+        {
+            var userId = await SetTestContactsAsync(factory, email);
+            var clock = new VerificationClock();
+            var delivery = new VerificationDelivery();
+            var issue = await IssueTestChallengeAsync(factory, userId,
+                ContactVerificationChannel.Email, delivery, clock);
+            Assert.Equal(ContactChallengeIssueStatus.Issued, issue.Status);
+            var message = Assert.Single(delivery.Sent);
+
+            var results = await Task.WhenAll(
+                ConfirmTestChallengeAsync(factory, userId, message.Id, message.Secret, clock),
+                ConfirmTestChallengeAsync(factory, userId, message.Id, message.Secret, clock));
+
+            Assert.Single(results, result => result == ContactChallengeConfirmStatus.Confirmed);
+            Assert.Single(results, result => result == ContactChallengeConfirmStatus.Unavailable);
+        }
+        finally
+        {
+            await DeleteTestUserAsync(factory, email);
+        }
+    }
+
+    [Fact]
+    public async Task ContactVerification_ConcurrentAccountsCannotBothClaimSamePhoneThroughService()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        var email = await CreateTestUserAsync(factory);
+        var otherEmail = await CreateTestUserAsync(factory);
+
+        try
+        {
+            var userId = await SetTestContactsAsync(factory, email);
+            var otherId = await SetTestContactsAsync(factory, otherEmail);
+            var clock = new VerificationClock();
+            var delivery = new VerificationDelivery();
+
+            foreach (var id in new[] { userId, otherId })
+            {
+                var result = await IssueTestChallengeAsync(factory, id,
+                    ContactVerificationChannel.Phone, delivery, clock);
+                Assert.Equal(ContactChallengeIssueStatus.Issued, result.Status);
+            }
+
+            var results = await Task.WhenAll(
+                ConfirmTestChallengeAsync(factory, userId, delivery.Sent[0].Id, delivery.Sent[0].Secret, clock),
+                ConfirmTestChallengeAsync(factory, otherId, delivery.Sent[1].Id, delivery.Sent[1].Secret, clock));
+
+            Assert.Single(results, result => result == ContactChallengeConfirmStatus.Confirmed);
+            Assert.Single(results, result => result == ContactChallengeConfirmStatus.ContactInUse);
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            Assert.Equal(1, await database.Users.CountAsync(item =>
+                (item.Id == userId || item.Id == otherId) && item.PhoneNumberConfirmed));
+            Assert.Equal(1, await database.ContactVerificationChallenges.CountAsync(item =>
+                (item.UserId == userId || item.UserId == otherId) && item.ConsumedAtUtc != null));
+        }
+        finally
+        {
+            await DeleteTestUserAsync(factory, email);
+            await DeleteTestUserAsync(factory, otherEmail);
+        }
+    }
+
+    [Fact]
+    public async Task ContactVerification_RevokedChallengeCannotVerify()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        var email = await CreateTestUserAsync(factory);
+
+        try
+        {
+            var userId = await SetTestContactsAsync(factory, email);
+            var clock = new VerificationClock();
+            var delivery = new VerificationDelivery();
+            var issue = await IssueTestChallengeAsync(factory, userId,
+                ContactVerificationChannel.Email, delivery, clock);
+            Assert.Equal(ContactChallengeIssueStatus.Issued, issue.Status);
+            var message = Assert.Single(delivery.Sent);
+
+            await using (var scope = factory.Services.CreateAsyncScope())
+            {
+                var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+                await database.ContactVerificationChallenges.Where(item => item.Id == message.Id)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(item => item.RevokedAtUtc, (DateTimeOffset?)clock.Now));
+            }
+
+            Assert.Equal(ContactChallengeConfirmStatus.Unavailable,
+                await ConfirmTestChallengeAsync(factory, userId, message.Id, message.Secret, clock));
+
+            await using var verifyScope = factory.Services.CreateAsyncScope();
+            var verifyDb = verifyScope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var account = await verifyDb.Users.SingleAsync(item => item.Id == userId);
+            Assert.False(account.EmailConfirmed);
+            var record = await verifyDb.ContactVerificationChallenges.SingleAsync(item => item.Id == message.Id);
+            Assert.Null(record.ConsumedAtUtc);
+            Assert.Equal(0, record.FailedAttempts);
+        }
+        finally
+        {
+            await DeleteTestUserAsync(factory, email);
+        }
+    }
 }
