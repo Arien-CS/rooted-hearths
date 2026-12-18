@@ -36,3 +36,17 @@ All methods require an authenticated active owner or administrator of the specif
 Invitation tokens are 32 cryptographically random bytes represented as base64url text; the database stores the uppercase SHA-256 digest of that text. The management interface will eventually create private share links without placing tokens in logged request paths or query strings. Neither invitation creation nor viewing proves control of the contact information.
 
 Multiple pending invitations are possible for now; each token has independent expiration and revocation state. Acceptance must ensure a single membership and revalidate issuer/recipient authorization. Paid messaging, automated recipient verification and invitation acceptance are not part of this API increment.
+
+## Contact verification foundation
+
+The shared identity contact policy normalizes email using the existing Identity lookup normalizer and requires canonical E.164 phone numbers. Invitation creation uses that same policy. Recipient matching requires an existing account with a confirmed value for every contact specified on the invitation. A syntactically valid value is not evidence of ownership. This policy is only a prerequisite for future invitation acceptance, not an authorization decision by itself.
+
+The delivery abstraction separates email and SMS providers from account and invitation state. No production sender, account registration endpoint, verification challenge endpoint or invitation acceptance endpoint is enabled by this increment. No account confirmation flags or existing sign-in requirements are changed. Development tests may use an in-memory fake sender; never return verification secrets from public API responses or log them, even when running in development.
+
+Before enabling verification:
+
+- Decide how each channel delivers a verification challenge. A fake sender is suitable for automated tests only; forwarding an invitation does not verify a contact.
+- Bind each challenge to its intended account, destination, purpose and expiry. Enforce single use, attempt limits, resend limits and abuse protection; invalidate superseded challenges.
+- Use existing ASP.NET Core Identity protections where possible and review persistent challenge state before implementing it. Keep any verification secrets and provider credentials out of source control and logs.
+- Enforce uniqueness of verified contact claims under concurrent verification, without letting unverified claims permanently reserve another person's address or number. Define account recovery and contact-change behavior before enabling phone sign-in.
+- Recheck the confirmed contact values inside the acceptance transaction, alongside issuer permissions, household state and invitation validity. A verified contact is necessary but not sufficient to authorize membership.

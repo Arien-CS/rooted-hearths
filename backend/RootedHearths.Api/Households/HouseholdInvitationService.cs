@@ -1,10 +1,10 @@
-using System.Net.Mail;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using RootedHearths.Api.Data;
+using RootedHearths.Api.Identity;
 
 namespace RootedHearths.Api.Households;
 
@@ -73,8 +73,8 @@ public class HouseholdInvitationService(
 
         if (lifetime is < 1 or > 168
             || (email is null && phoneNumber is null)
-            || !TryNormalizeEmail(email, out var normalizedEmail)
-            || !IsCanonicalPhone(phoneNumber))
+            || !ContactVerificationPolicy.TryNormalizeEmail(email, normalizer, out var normalizedEmail)
+            || !ContactVerificationPolicy.IsCanonicalPhone(phoneNumber))
         {
             return (InvitationOperationStatus.InvalidInput, null);
         }
@@ -194,54 +194,6 @@ public class HouseholdInvitationService(
 
         return membership.Role is HouseholdRole.Owner or HouseholdRole.Administrator
             ? InvitationOperationStatus.Success : InvitationOperationStatus.Forbidden;
-    }
-
-    private bool TryNormalizeEmail(string? email, out string? normalized)
-    {
-        normalized = null;
-
-        if (email is null)
-        {
-            return true;
-        }
-
-        var trimmed = email.Trim();
-
-        if (trimmed.Length is < 1 or > 256
-            || trimmed.Any(char.IsControl)
-            || !MailAddress.TryCreate(trimmed, out var address)
-            || !string.Equals(address.Address, trimmed, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        try
-        {
-            normalized = normalizer.NormalizeEmail(trimmed);
-        }
-        catch (ArgumentException)
-        {
-            return false;
-        }
-
-        return normalized is { Length: <= 256 }
-            && !string.IsNullOrWhiteSpace(normalized);
-    }
-
-    private static bool IsCanonicalPhone(string? phone)
-    {
-        if (phone is null)
-        {
-            return true;
-        }
-
-        if (phone.Length is < 3 or > 16
-            || phone[0] != '+' || phone[1] is < '1' or > '9')
-        {
-            return false;
-        }
-
-        return !phone.Skip(2).Any(character => character is < '0' or > '9');
     }
 
     private static HouseholdInvitationSummary Summarize(
