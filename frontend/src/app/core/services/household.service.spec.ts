@@ -181,4 +181,21 @@ describe('HouseholdService', () => {
     httpMock.expectOne('/api/auth/csrf').flush(null, { status: 403, statusText: 'Forbidden' });
     httpMock.expectNone('/api/households/house/members/user/role');
   });
+  it('refreshes CSRF before removing a member and encodes both identifiers', () => {
+    const url = '/api/households/test%20house/members/test%20user/remove';
+    service.removeMember('test house', 'test user', 'Administrator').subscribe();
+    httpMock.expectNone(url);
+    httpMock.expectOne('/api/auth/csrf').flush(null);
+    const request = httpMock.expectOne(url);
+    expect(request.request.method).toBe('POST');
+    expect(request.request.body).toEqual({ expectedRole: 'Administrator' });
+    request.flush(null);
+  });
+
+  it('does not remove a member when CSRF initialization fails', () => {
+    service.removeMember('house', 'user', 'Member')
+      .subscribe({ error: error => expect(error.status).toBe(403) });
+    httpMock.expectOne('/api/auth/csrf').flush(null, { status: 403, statusText: 'Forbidden' });
+    httpMock.expectNone('/api/households/house/members/user/remove');
+  });
 });

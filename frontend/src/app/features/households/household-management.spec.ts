@@ -17,6 +17,7 @@ describe('HouseholdManagement', () => {
   const listInvitations = vi.fn();
   const getMembers = vi.fn();
   const changeMemberRole = vi.fn();
+  const removeMember = vi.fn();
   const createHousehold = vi.fn();
   const renameHousehold = vi.fn();
   const getDeletedHouseholds = vi.fn();
@@ -48,6 +49,7 @@ describe('HouseholdManagement', () => {
     listInvitations.mockReset().mockReturnValue(of([]));
     getMembers.mockReset().mockReturnValue(of([]));
     changeMemberRole.mockReset().mockReturnValue(of(undefined));
+    removeMember.mockReset().mockReturnValue(of(undefined));
     createHousehold.mockReset();
     renameHousehold.mockReset();
     getDeletedHouseholds.mockReset();
@@ -79,6 +81,7 @@ describe('HouseholdManagement', () => {
             getHouseholds,
             getMembers,
             changeMemberRole,
+            removeMember,
             createHousehold,
             renameHousehold,
             getDeletedHouseholds,
@@ -627,5 +630,104 @@ describe('HouseholdManagement', () => {
     click('.refresh-members');
     expect(getMembers).toHaveBeenCalledTimes(2);
     expect(fixture.nativeElement.querySelector('.change-member-role')).not.toBeNull();
+  });
+
+  it('requires named confirmation, blocks switching during removal, and refreshes the directory', () => {
+    fixture.destroy();
+    getHouseholds.mockReturnValue(of([household, secondHousehold]));
+    getMembers.mockReturnValueOnce(of([directoryOwner, directoryMember]))
+      .mockReturnValue(of([directoryOwner]));
+    const response = new Subject<void>();
+    removeMember.mockReturnValue(response);
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+    click('.members-toggle');
+    expect(fixture.nativeElement.querySelectorAll('.remove-member')).toHaveLength(1);
+    click('.remove-member');
+    expect(removeMember).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.querySelector('.removal-confirmation').textContent)
+      .toContain(directoryMember.displayName);
+    expect(fixture.nativeElement.querySelector('.change-member-role').disabled).toBe(true);
+    click('.cancel-member-removal');
+    expect(removeMember).not.toHaveBeenCalled();
+    click('.remove-member');
+    const confirm: HTMLButtonElement = fixture.nativeElement.querySelector('.confirm-member-removal');
+    confirm.click();
+    // Repeated click before change detection must not issue another request.
+    confirm.click();
+    fixture.detectChanges();
+    expect(removeMember).toHaveBeenCalledTimes(1);
+    expect(removeMember).toHaveBeenCalledWith(household.id, directoryMember.userId, 'Member');
+    expect(fixture.nativeElement.textContent).toContain('Removing member');
+    const options: NodeListOf<HTMLButtonElement> =
+      fixture.nativeElement.querySelectorAll('.household-option');
+    expect(options[1].disabled).toBe(true);
+    expect(fixture.nativeElement.querySelector('.members-toggle').disabled).toBe(true);
+    response.next();
+    response.complete();
+    fixture.detectChanges();
+    expect(getMembers).toHaveBeenCalledTimes(2);
+    expect(fixture.nativeElement.textContent).toContain('Member removed.');
+    expect(fixture.nativeElement.querySelector('.remove-member')).toBeNull();
+    expect(fixture.nativeElement.textContent).not.toContain(directoryMember.displayName);
+    expect(options[1].disabled).toBe(false);
+  });
+
+  for (const callerRole of ['Owner', 'Administrator', 'Member'] as const) {
+    it(`shows only permitted removal targets for ${callerRole}`, () => {
+      fixture.destroy();
+      getHouseholds.mockReturnValue(of([{ ...household, role: callerRole }]));
+      getMembers.mockReturnValue(of([
+        { ...directoryOwner, role: callerRole },
+        directoryMember,
+        { ...directoryMember, userId: 'another-admin', displayName: 'Another admin', role: 'Administrator' },
+        { ...directoryMember, userId: 'another-owner', displayName: 'Another owner', role: 'Owner' }
+      ]));
+      fixture = TestBed.createComponent(HouseholdManagement);
+      fixture.detectChanges();
+      click('.members-toggle');
+      const buttons: NodeListOf<HTMLButtonElement> = fixture.nativeElement.querySelectorAll('.remove-member');
+      const labels = Array.from(buttons, button => button.getAttribute('aria-label'));
+      expect(labels).toEqual(callerRole === 'Owner'
+        ? [`Remove ${directoryMember.displayName}`, 'Remove Another admin']
+        : callerRole === 'Administrator' ? [`Remove ${directoryMember.displayName}`] : []);
+      expect(removeMember).not.toHaveBeenCalled();
+    });
+  }
+
+  it('clears stale data after a removal conflict and requires refresh', () => {
+    fixture.destroy();
+    getHouseholds.mockReturnValue(of([household]));
+    getMembers.mockReturnValue(of([directoryOwner, directoryMember]));
+    removeMember.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 409 })));
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+    click('.members-toggle');
+    click('.remove-member');
+    click('.confirm-member-removal');
+    expect(fixture.nativeElement.textContent).toContain('Refresh to check current membership');
+    expect(fixture.nativeElement.querySelector('.remove-member')).toBeNull();
+    click('.refresh-members');
+    expect(getMembers).toHaveBeenCalledTimes(2);
+    expect(fixture.nativeElement.querySelector('.remove-member')).not.toBeNull();
+  });
+
+  it('does not retry a committed removal when refreshing fails', () => {
+    fixture.destroy();
+    getHouseholds.mockReturnValue(of([household]));
+    getMembers.mockReturnValueOnce(of([directoryOwner, directoryMember]))
+      .mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 500 })))
+      .mockReturnValue(of([directoryOwner]));
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+    click('.members-toggle');
+    click('.remove-member');
+    click('.confirm-member-removal');
+    expect(fixture.nativeElement.textContent).toContain('Member removed, but the directory could not be refreshed');
+    expect(fixture.nativeElement.querySelector('.remove-member')).toBeNull();
+    click('.refresh-members');
+    expect(getMembers).toHaveBeenCalledTimes(3);
+    expect(removeMember).toHaveBeenCalledTimes(1);
+    expect(fixture.nativeElement.querySelector('.remove-member')).toBeNull();
   });
 });

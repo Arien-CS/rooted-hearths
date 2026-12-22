@@ -11,7 +11,7 @@
     <p role="status">{{ notice() }}</p>
   }
   @if (changing()) {
-    <p role="status">Updating role…</p>
+    <p role="status">{{ removing() ? 'Removing member…' : 'Updating role…' }}</p>
   } @else if (loading()) {
     <p role="status">Loading members…</p>
   } @else if (error()) {
@@ -29,10 +29,16 @@
           </div>
           <span class="member-role">{{ member.role }}</span>
           @if (canChange(member)) {
-            <button type="button" class="change-member-role" [disabled]="disabled() || !!pendingChange()"
+            <button type="button" class="change-member-role" [disabled]="disabled() || !!pendingChange() || !!pendingRemoval()"
               (click)="beginChange(member)">
               {{ member.role === 'Member' ? 'Promote to administrator' : 'Demote to member' }}
             </button>
+          }
+          @if (canRemove(member)) {
+            <button type="button" class="remove-member"
+              [attr.aria-label]="'Remove ' + (member.displayName || 'Household member')"
+              [disabled]="disabled() || !!pendingChange() || !!pendingRemoval()"
+              (click)="beginRemoval(member)">Remove member</button>
           }
         </li>
       } @empty {
@@ -43,11 +49,24 @@
       <div class="role-confirmation">
         <p>Change <strong>{{ change.name }}</strong> from {{ change.expectedRole }} to {{ change.role }}?</p>
         <p>{{ change.role === 'Administrator'
-          ? 'Administrators can rename the household and manage invitations.'
+          ? 'Administrators can rename the household, manage invitations and remove regular members.'
           : 'This member will lose administrator permissions.' }}</p>
         <div class="role-actions">
           <button type="button" class="cancel-role-change" [disabled]="disabled()" (click)="cancelChange()">Cancel</button>
           <button type="button" class="confirm-role-change" [disabled]="disabled()" (click)="confirmChange()">Confirm role change</button>
+        </div>
+      </div>
+    }
+    @if (pendingRemoval(); as removal) {
+      <div class="role-confirmation removal-confirmation" role="group" aria-label="Confirm member removal">
+        <p>Remove <strong>{{ removal.name }}</strong> from this household?</p>
+        <p>They will lose access to this household. Their account and other households will remain unchanged.
+          An existing invitation cannot restore their access.</p>
+        <div class="role-actions">
+          <button type="button" class="cancel-member-removal" [disabled]="disabled()"
+            (click)="cancelRemoval()">Cancel</button>
+          <button type="button" class="confirm-member-removal" [disabled]="disabled()"
+            (click)="confirmRemoval()">Confirm removal</button>
         </div>
       </div>
     }

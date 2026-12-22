@@ -61,6 +61,16 @@ export class HouseholdService {
     );
   }
 
+  removeMember(householdId: string, userId: string,
+    expectedRole: ManageableHouseholdRole): Observable<void> {
+    return this.auth.refreshCsrfToken().pipe(
+      switchMap(() => this.http.post<void>(
+        `/api/households/${encodeURIComponent(householdId)}/members/${encodeURIComponent(userId)}/remove`,
+        { expectedRole }
+      ))
+    );
+  }
+
   createHousehold(name: string): Observable<HouseholdSummary> {
     return this.auth.refreshCsrfToken().pipe(
       switchMap(() =>

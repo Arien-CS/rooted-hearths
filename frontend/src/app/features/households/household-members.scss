@@ -41,7 +41,7 @@
   color: var(--rh-accent);
 }
 
-.refresh-members, .change-member-role, .cancel-role-change {
+.refresh-members, .change-member-role, .cancel-role-change, .cancel-member-removal {
   background: var(--rh-input);
   color: var(--rh-accent);
   border: 1px solid var(--rh-border);
@@ -63,4 +63,27 @@
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.remove-member {
+  background: var(--rh-input);
+  color: var(--rh-danger);
+  border: 1px solid var(--rh-danger);
+
+  &:hover:not(:disabled) {
+    background: var(--rh-subtle);
+  }
+}
+
+.removal-confirmation {
+  border-color: var(--rh-danger);
+}
+
+.confirm-member-removal {
+  background: var(--rh-danger);
+  color: var(--rh-on-danger);
+
+  &:hover:not(:disabled) {
+    background: var(--rh-danger-hover);
+  }
 }

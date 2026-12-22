@@ -49,7 +49,7 @@ Owners and administrators can manage invitations for the selected household; the
 
 Every active member may view the directory of their selected active household. The backend authorizes the caller and fetches active, non-pending members in one database query. Anonymous requests return 401; missing, deleted or inaccessible households return 404. The response contains only user identifiers, display names, household roles, join timestamps and a caller indicator, never private email addresses, phone numbers, account credentials or verification state.
 
-The directory loads explicitly on expansion and can be refreshed. Switching households or closing the panel destroys the component and discards its state. Revoked access is enforced on the next request; real-time revocation notification is not implemented yet. Member removal is available through the backend; leaving, reinstatement and ownership transfer remain separate future mutations.
+The directory loads explicitly on expansion and can be refreshed. Switching households or closing the panel destroys the component and discards its state. Revoked access is enforced on the next request; real-time revocation notification is not implemented yet. Member removal is available in the member directory; leaving, reinstatement and ownership transfer remain separate future mutations.
 
 ## Non-owner role management
 
@@ -79,5 +79,11 @@ historical data remain intact. Subsequent authorized requests exclude the
 revoked household even with the existing login session. An invitation cannot
 reactivate the membership; a future explicit reinstatement workflow is needed.
 Existing invitations issued by the removed manager fail their current issuer
-authorization checks. No real-time notification, UI removal control, audit
-viewer or permanent retention policy is implemented in this backend increment.
+authorization checks. The member directory offers Remove member only for eligible targets. A named
+confirmation explains the loss of household access and preservation of the
+account. The browser refreshes CSRF and sends the displayed expected role,
+blocks concurrent writes and household switching, then reloads the directory
+from the server. Ambiguous failure discards stale rows; a successful removal
+followed by a failed refresh reports both outcomes. Client-side visibility
+never replaces backend authorization. No real-time notification, audit viewer
+or permanent retention policy is implemented.
