@@ -52,6 +52,24 @@ public static class HouseholdEndpoints
                 : Results.Ok(household);
         });
 
+        // List active members without exposing their private contact information.
+        households.MapGet("/{id:guid}/members", async (
+            Guid id,
+            HttpContext context,
+            HouseholdService service,
+            CancellationToken cancellationToken) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+
+            if (!TryGetUserId(context, out var userId))
+            {
+                return Results.Unauthorized();
+            }
+
+            var members = await service.ListMembersAsync(userId, id, cancellationToken);
+            return members is null ? Results.NotFound() : Results.Ok(members);
+        });
+
         // Create a household.
         households.MapPost("", async (
             CreateHouseholdRequest request,

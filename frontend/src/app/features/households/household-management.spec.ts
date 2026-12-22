@@ -15,6 +15,7 @@ describe('HouseholdManagement', () => {
 
   const getHouseholds = vi.fn();
   const listInvitations = vi.fn();
+  const getMembers = vi.fn();
   const createHousehold = vi.fn();
   const renameHousehold = vi.fn();
   const getDeletedHouseholds = vi.fn();
@@ -44,6 +45,7 @@ describe('HouseholdManagement', () => {
   beforeEach(async () => {
     getHouseholds.mockReset();
     listInvitations.mockReset().mockReturnValue(of([]));
+    getMembers.mockReset().mockReturnValue(of([]));
     createHousehold.mockReset();
     renameHousehold.mockReset();
     getDeletedHouseholds.mockReset();
@@ -73,6 +75,7 @@ describe('HouseholdManagement', () => {
           provide: HouseholdService,
           useValue: {
             getHouseholds,
+            getMembers,
             createHousehold,
             renameHousehold,
             getDeletedHouseholds,
@@ -514,4 +517,44 @@ describe('HouseholdManagement', () => {
     expect(listInvitations).toHaveBeenCalledTimes(1);
   });
 
+  it('lets regular members view the directory and clears old rows when switching households', () => {
+    fixture.destroy();
+    getHouseholds.mockReturnValue(of([secondHousehold, household]));
+    getMembers.mockReturnValueOnce(of([{
+      userId, displayName: 'Fictional member', role: 'Member',
+      joinedAtUtc: '2026-01-01T00:00:00Z', isCurrentUser: true
+    }])).mockReturnValue(of([]));
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+
+    expect(getMembers).not.toHaveBeenCalled();
+    click('.members-toggle');
+    expect(getMembers).toHaveBeenCalledWith(secondHousehold.id);
+    expect(fixture.nativeElement.textContent).toContain('Fictional member');
+    expect(fixture.nativeElement.textContent).toContain('(You)');
+    const options: NodeListOf<HTMLButtonElement> =
+      fixture.nativeElement.querySelectorAll('.household-option');
+    options[1].click();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('#household-members-panel')).toBeNull();
+    expect(fixture.nativeElement.textContent).not.toContain('Fictional member');
+    click('.members-toggle');
+    expect(getMembers).toHaveBeenLastCalledWith(household.id);
+  });
+
+  it('clears the directory when membership is revoked and refresh is denied', () => {
+    fixture.destroy();
+    getHouseholds.mockReturnValue(of([household]));
+    getMembers.mockReturnValueOnce(of([{
+      userId, displayName: 'Private member name', role: 'Owner',
+      joinedAtUtc: '2026-01-01T00:00:00Z', isCurrentUser: true
+    }])).mockReturnValue(throwError(() => new HttpErrorResponse({ status: 404 })));
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+    click('.members-toggle');
+    click('.refresh-members');
+    expect(fixture.nativeElement.textContent).toContain('This household is no longer accessible.');
+    expect(fixture.nativeElement.textContent).not.toContain('Private member name');
+    expect(fixture.nativeElement.querySelector('.refresh-members')).toBeNull();
+  });
 });

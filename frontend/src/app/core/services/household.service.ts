@@ -9,6 +9,14 @@ export interface HouseholdSummary {
   role: 'Owner' | 'Administrator' | 'Member';
 }
 
+export interface HouseholdMemberSummary {
+  userId: string;
+  displayName: string;
+  role: HouseholdSummary['role'];
+  joinedAtUtc: string;
+  isCurrentUser: boolean;
+}
+
 export interface DeletedHouseholdSummary {
   id: string;
   name: string;
@@ -32,6 +40,12 @@ export class HouseholdService {
   getHousehold(id: string): Observable<HouseholdSummary> {
     return this.http.get<HouseholdSummary>(
       `/api/households/${encodeURIComponent(id)}`
+    );
+  }
+
+  getMembers(householdId: string): Observable<HouseholdMemberSummary[]> {
+    return this.http.get<HouseholdMemberSummary[]>(
+      `/api/households/${encodeURIComponent(householdId)}/members`
     );
   }
 

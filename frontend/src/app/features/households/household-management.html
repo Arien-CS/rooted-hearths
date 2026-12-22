@@ -88,6 +88,19 @@
           </form>
         }
 
+        <section class="invitation-section">
+          <button type="button" class="secondary-button members-toggle"
+            [attr.aria-expanded]="membersOpen()"
+            aria-controls="household-members-panel"
+            [disabled]="busy()"
+            (click)="toggleMembers()">
+            {{ membersOpen() ? 'Close members' : 'View members' }}
+          </button>
+          @if (membersOpen()) {
+            <app-household-members [householdId]="household.id" [disabled]="busy()" />
+          }
+        </section>
+
         @if (canRename()) {
           <section class="invitation-section">
             <button type="button" class="secondary-button invitations-toggle"

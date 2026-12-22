@@ -7,6 +7,7 @@ The authenticated dashboard shows the active household and links to the househol
 | Operation | Owner | Administrator | Member |
 |---|---|---|---|
 | View active household | Yes | Yes | Yes |
+| View active member directory | Yes | Yes | Yes |
 | Rename | Yes | Yes | No |
 | Manage invitations | Yes | Yes | No |
 | Soft-delete | Yes | No | No |
@@ -29,10 +30,17 @@ All endpoints below are under `/api/households`. Authenticated responses use no-
 |---|---|
 | GET / | Active households for the caller |
 | GET /{id} | Active household detail |
+| GET /{id}/members | Active household member directory for an active member |
 | POST / | Create a household using a name |
 | PATCH /{id} | Rename a household using a name |
 | POST /{id}/delete | Soft-delete using confirmationName |
 | GET /deleted | Recoverable deleted households owned by caller |
 | POST /{id}/restore | Restore a household within its recovery window |
 
-Owners and administrators can manage invitations for the selected household; the one-time code is not persisted in the browser. Recipient registration screens, member administration, broader audit logging and permanent retention cleanup remain planned. Do not expose real private household data until production security and recovery controls have been validated.
+Owners and administrators can manage invitations for the selected household; the one-time code is not persisted in the browser. Recipient registration screens exist; production delivery, member mutations, broader audit logging and permanent retention cleanup remain planned. Do not expose real private household data until production security and recovery controls have been validated.
+
+## Member directory
+
+Every active member may view the directory of their selected active household. The backend authorizes the caller and fetches active, non-pending members in one database query. Anonymous requests return 401; missing, deleted or inaccessible households return 404. The response contains only user identifiers, display names, household roles, join timestamps and a caller indicator, never private email addresses, phone numbers, account credentials or verification state.
+
+The directory is read-only, loads explicitly on expansion and can be refreshed. Switching households or closing the panel destroys the component and discards its state. Revoked access is enforced on the next request; real-time revocation notification is not implemented yet. Role changes, removal, ownership protection and leaving a household are separate future mutations.

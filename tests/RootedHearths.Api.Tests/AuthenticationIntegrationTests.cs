@@ -495,6 +495,118 @@ public class AuthenticationIntegrationTests
             .ExecuteDeleteAsync();
     }
     [Fact]
+    public async Task HouseholdMembers_OnlyReturnsActiveMembersToAuthorizedCallers()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        using var ownerClient = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = true
+        });
+        using var otherClient = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = true
+        });
+        using var anonymous = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = false
+        });
+
+        var ownerEmail = await CreateTestUserAsync(factory);
+        var otherEmail = await CreateTestUserAsync(factory);
+
+        try
+        {
+            var ownerToken = await LoginForInvitationAsync(ownerClient, ownerEmail);
+            await LoginForInvitationAsync(otherClient, otherEmail);
+            var household = await CreateInvitationTestHouseholdAsync(
+                ownerClient, ownerToken, "Member Directory Test");
+            var path = $"/api/households/{household.Id}/members";
+
+            using var unauthenticated = await anonymous.GetAsync(path);
+            Assert.Equal(HttpStatusCode.Unauthorized, unauthenticated.StatusCode);
+            using var outsider = await otherClient.GetAsync(path);
+            Assert.Equal(HttpStatusCode.NotFound, outsider.StatusCode);
+            using var missing = await ownerClient.GetAsync($"/api/households/{Guid.NewGuid()}/members");
+            Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+
+            using var initial = await ownerClient.GetAsync(path);
+            Assert.Equal(HttpStatusCode.OK, initial.StatusCode);
+            Assert.True(initial.Headers.CacheControl?.NoStore == true);
+            var initialMembers = await initial.Content.ReadFromJsonAsync<HouseholdMemberSummary[]>();
+            Assert.NotNull(initialMembers);
+            var owner = Assert.Single(initialMembers!);
+            Assert.Equal("Owner", owner.Role);
+            Assert.True(owner.IsCurrentUser);
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var other = await database.Users.SingleAsync(user => user.Email == otherEmail);
+            var membership = new HouseholdMembership
+            {
+                HouseholdId = household.Id,
+                UserId = other.Id,
+                Role = HouseholdRole.Member,
+                Status = MembershipStatus.Active
+            };
+            database.HouseholdMemberships.Add(membership);
+            await database.SaveChangesAsync();
+
+            using var directoryResponse = await otherClient.GetAsync(path);
+            Assert.Equal(HttpStatusCode.OK, directoryResponse.StatusCode);
+            Assert.True(directoryResponse.Headers.CacheControl?.NoStore == true);
+            var directory = await directoryResponse.Content.ReadFromJsonAsync<HouseholdMemberSummary[]>();
+            Assert.NotNull(directory);
+            Assert.Equal(2, directory!.Length);
+            var current = Assert.Single(directory, item => item.IsCurrentUser);
+            Assert.Equal(other.Id, current.UserId);
+            Assert.Equal("Member", current.Role);
+            Assert.Equal(other.DisplayName, current.DisplayName);
+
+            // Assert the actual HTTP contract, not merely DTO deserialization.
+            using var json = JsonDocument.Parse(await directoryResponse.Content.ReadAsStringAsync());
+            foreach (var row in json.RootElement.EnumerateArray())
+            {
+                Assert.Equal(new[] { "displayName", "isCurrentUser", "joinedAtUtc", "role", "userId" },
+                    row.EnumerateObject().Select(property => property.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray());
+            }
+
+            membership.Role = HouseholdRole.Administrator;
+            await database.SaveChangesAsync();
+            var adminDirectory = await otherClient.GetFromJsonAsync<HouseholdMemberSummary[]>(path);
+            Assert.NotNull(adminDirectory);
+            Assert.Equal("Administrator", Assert.Single(adminDirectory!, item => item.IsCurrentUser).Role);
+
+            foreach (var status in new[] { MembershipStatus.Inactive, MembershipStatus.Revoked })
+            {
+                membership.Status = status;
+                await database.SaveChangesAsync();
+                using var denied = await otherClient.GetAsync(path);
+                Assert.Equal(HttpStatusCode.NotFound, denied.StatusCode);
+                var ownerDirectory = await ownerClient.GetFromJsonAsync<HouseholdMemberSummary[]>(path);
+                Assert.NotNull(ownerDirectory);
+                Assert.Equal(owner.UserId, Assert.Single(ownerDirectory!).UserId);
+            }
+
+            using var deletion = await SendApiRequestAsync(ownerClient, HttpMethod.Post,
+                $"/api/households/{household.Id}/delete", ownerToken,
+                new { ConfirmationName = household.Name });
+            Assert.Equal(HttpStatusCode.NoContent, deletion.StatusCode);
+            using var deleted = await ownerClient.GetAsync(path);
+            Assert.Equal(HttpStatusCode.NotFound, deleted.StatusCode);
+        }
+        finally
+        {
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, otherEmail);
+        }
+    }
+
+    [Fact]
     public async Task Households_PreventDuplicateNamesPerUser()
     {
         using var baseFactory =

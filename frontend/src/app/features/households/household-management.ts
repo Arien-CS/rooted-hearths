@@ -18,6 +18,7 @@ import { finalize, switchMap } from 'rxjs';
 
 import { AuthService } from '../../core/services/auth.service';
 import { HouseholdSelectionService } from '../../core/services/household-selection.service';
+import { HouseholdMembers } from './household-members';
 import { HouseholdInvitations } from './household-invitations';
 
 import {
@@ -28,7 +29,7 @@ import {
 
 @Component({
   selector: 'app-household-management',
-  imports: [ReactiveFormsModule, DatePipe, HouseholdInvitations],
+  imports: [ReactiveFormsModule, DatePipe, HouseholdInvitations, HouseholdMembers],
   templateUrl: './household-management.html',
   styleUrl: './household-management.scss'
 })
@@ -63,6 +64,7 @@ export class HouseholdManagement {
     this.selectedHousehold()?.role === 'Owner'
   );
 
+  protected readonly membersOpen = signal(false);
   protected readonly invitationsOpen = signal(false);
   protected readonly invitationsBusy = signal(false);
 
@@ -132,6 +134,7 @@ export class HouseholdManagement {
       switchMap(session => {
         if (this.userId !== session.userId) {
           this.closeInvitations();
+          this.membersOpen.set(false);
           this.selectedId.set(null);
         }
         this.userId = session.userId;
@@ -245,6 +248,7 @@ export class HouseholdManagement {
 
     if (this.selectedId() !== household.id) {
       this.closeInvitations();
+      this.membersOpen.set(false);
     }
     this.selectedId.set(household.id);
     this.cancelDelete();
@@ -257,6 +261,7 @@ export class HouseholdManagement {
 
   private clearSelection(): void {
     this.closeInvitations();
+    this.membersOpen.set(false);
     this.selectedId.set(null);
     this.renameName.reset();
     this.cancelDelete();
@@ -264,6 +269,11 @@ export class HouseholdManagement {
     if (this.userId) {
       this.selection.clearSelection(this.userId);
     }
+  }
+
+  protected toggleMembers(): void {
+    if (this.busy() || !this.selectedHousehold()) return;
+    this.membersOpen.update(open => !open);
   }
 
   protected toggleInvitations(): void {

@@ -414,6 +414,44 @@ public class HouseholdService
             .ToList();
     }
 
+    public async Task<IReadOnlyList<HouseholdMemberSummary>?> ListMembersAsync(
+        Guid userId,
+        Guid householdId,
+        CancellationToken cancellationToken = default)
+    {
+        // Authorize the caller in the same database statement as the directory
+        // read. Do not check access separately and then fetch unrestricted rows.
+        var members = await _database.HouseholdMemberships
+            .AsNoTracking()
+            .Where(member =>
+                member.HouseholdId == householdId
+                && member.Status == MembershipStatus.Active
+                && member.Household.DeletedAtUtc == null
+                && !member.User.IsRegistrationPending
+                && _database.HouseholdMemberships.Any(caller =>
+                    caller.HouseholdId == member.HouseholdId
+                    && caller.UserId == userId
+                    && caller.Status == MembershipStatus.Active
+                    && !caller.User.IsRegistrationPending))
+            .OrderBy(member => member.User.DisplayName)
+            .ThenBy(member => member.UserId)
+            .Select(member => new
+            {
+                member.UserId,
+                member.User.DisplayName,
+                member.Role,
+                member.JoinedAtUtc
+            })
+            .ToListAsync(cancellationToken);
+
+        // An authorized caller is always included in their own directory.
+        // Empty results therefore also conceal missing or inaccessible households.
+        return members.Count == 0 ? null : members.Select(member =>
+            new HouseholdMemberSummary(member.UserId, member.DisplayName,
+                member.Role.ToString(), member.JoinedAtUtc, member.UserId == userId))
+            .ToList();
+    }
+
     public async Task<HouseholdSummary?> GetAsync(
         Guid userId,
         Guid householdId,
@@ -442,6 +480,13 @@ public class HouseholdService
                 membership.Role.ToString());
     }
 }
+
+public record HouseholdMemberSummary(
+    Guid UserId,
+    string DisplayName,
+    string Role,
+    DateTimeOffset JoinedAtUtc,
+    bool IsCurrentUser);
 
 public record HouseholdSummary(
     Guid Id,
