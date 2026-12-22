@@ -7,6 +7,7 @@ import { vi } from 'vitest';
 import { AuthService } from '../../core/services/auth.service';
 import { HouseholdInvitationService } from '../../core/services/household-invitation.service';
 import { HouseholdSelectionService } from '../../core/services/household-selection.service';
+import { RegistrationService } from '../../core/services/registration.service';
 import { InvitationRecipient } from './invitation-recipient';
 
 describe('InvitationRecipient', () => {
@@ -23,17 +24,22 @@ describe('InvitationRecipient', () => {
   const saveSelection = vi.fn();
   const clearSelection = vi.fn();
   const navigateByUrl = vi.fn();
+  const registrationSession = vi.fn();
+  const registrationActivate = vi.fn();
 
   beforeEach(async () => {
     vi.resetAllMocks();
     fragment = new BehaviorSubject<string | null>('token=' + token);
     getSession.mockReturnValue(of(session));
+    registrationSession.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 401 })));
+    registrationActivate.mockReturnValue(of(undefined));
     login.mockReturnValue(of(session));
     logout.mockReturnValue(of(undefined));
     accept.mockReturnValue(of(household));
     await TestBed.configureTestingModule({
       imports: [InvitationRecipient],
       providers: [
+        { provide: RegistrationService, useValue: { session: registrationSession, activate: registrationActivate } },
         { provide: AuthService, useValue: { getSession, login, logout } },
         { provide: HouseholdInvitationService, useValue: { accept } },
         { provide: HouseholdSelectionService, useValue: { saveSelection, clearSelection } },
@@ -131,5 +137,39 @@ describe('InvitationRecipient', () => {
     submit();
     click('Accept invitation');
     expect(accept).toHaveBeenCalledWith(token);
+  });
+  it('returns to sign-in after activation without conceding membership or losing the invitation', () => {
+    getSession.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 401 })));
+    registrationSession.mockReturnValue(of({
+      emailConfirmed: true, phoneConfirmed: true, expiresAtUtc: '2030-01-01T00:00:00Z'
+    }));
+    fixture.detectChanges();
+    click('Create an account');
+    input('#registration-password', 'fictional-password');
+    input('#registration-repeat-password', 'fictional-password');
+    submit();
+    expect(registrationActivate).toHaveBeenCalledWith('fictional-password');
+    expect(login).not.toHaveBeenCalled();
+    expect(accept).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.textContent).toContain('Account activated');
+    input('#join-email', 'recipient@example.test');
+    input('#join-password', 'fictional-password');
+    submit();
+    expect(accept).not.toHaveBeenCalled();
+    click('Accept invitation');
+    expect(accept).toHaveBeenCalledWith(token);
+  });
+
+  it('allows enrollment resume after the raw invitation has been removed', () => {
+    fragment.next(null);
+    getSession.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 401 })));
+    registrationSession.mockReturnValue(of({
+      emailConfirmed: true, phoneConfirmed: false, expiresAtUtc: '2030-01-01T00:00:00Z'
+    }));
+    fixture.detectChanges();
+    click('Resume registration');
+    expect(registrationSession).toHaveBeenCalled();
+    expect(fixture.nativeElement.textContent).toContain('Send SMS code');
+    expect(accept).not.toHaveBeenCalled();
   });
 });

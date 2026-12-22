@@ -1,0 +1,79 @@
+<div class="registration">
+  <h3>Create your account</h3>
+  @if (error()) {
+    <p class="field-error" role="alert">{{ error() }}</p>
+  }
+  @if (notice()) {
+    <p role="status">{{ notice() }}</p>
+  }
+  @if (mode() === 'checking') {
+    <p role="status">Checking registration…</p>
+  } @else if (mode() === 'start') {
+    @if (invitationToken()) {
+      <p>Enter your details. You must verify both your email and phone number before setting a password.</p>
+      <form [formGroup]="details" (submit)="$event.preventDefault(); start()">
+        <label for="registration-name">Display name</label>
+        <input id="registration-name" formControlName="displayName" autocomplete="name" maxlength="100" [readOnly]="busy()" />
+        <label for="registration-email">Email address</label>
+        <input id="registration-email" type="email" formControlName="email" autocomplete="email" maxlength="256" [readOnly]="busy()" />
+        <label for="registration-phone">Phone number (including country code)</label>
+        <input id="registration-phone" type="tel" formControlName="phoneNumber" autocomplete="tel" placeholder="+12025550100" maxlength="16" [readOnly]="busy()" />
+        @if (details.controls.phoneNumber.touched && details.controls.phoneNumber.invalid) {
+          <p class="field-error">Enter the country code and number without spaces or punctuation.</p>
+        }
+        <button type="submit" [disabled]="busy() || details.invalid">Begin registration</button>
+      </form>
+    } @else {
+      <p>No unfinished registration was found. Open your invitation link or enter the original code to start.</p>
+    }
+  } @else if (mode() === 'verify') {
+    @if (status(); as progress) {
+      <p>Verify one contact at a time. Registration progress is saved in this browser session.</p>
+      <p>Registration expires {{ progress.expiresAtUtc | date:'medium' }}.</p>
+      <div class="verification" aria-label="Contact verification">
+        @for (channel of channels; track channel) {
+          <div class="verification-row">
+            <div>
+              <strong>{{ channel }}</strong>
+              <p>{{ confirmed(channel) ? 'Verified' : 'Not verified' }}</p>
+            </div>
+            @if (!confirmed(channel)) {
+              <button type="button" [disabled]="busy()" (click)="issue(channel)">
+                {{ challenge()?.channel === channel ? 'Resend' : 'Send' }} {{ channel === 'Email' ? 'email' : 'SMS' }} code
+              </button>
+            }
+          </div>
+        }
+      </div>
+      @if (challenge(); as current) {
+        <form (submit)="$event.preventDefault(); confirm()">
+          <label for="registration-code">{{ current.channel }} verification code</label>
+          <input id="registration-code" type="text" [formControl]="code"
+            [attr.inputmode]="current.channel === 'Phone' ? 'numeric' : 'text'"
+            [attr.maxlength]="current.channel === 'Phone' ? 6 : 4096"
+            [attr.autocomplete]="current.channel === 'Phone' ? 'one-time-code' : 'off'"
+            autocapitalize="off" spellcheck="false" [readOnly]="busy()" />
+          <p>Code expires {{ current.expiresAtUtc | date:'shortTime' }}.</p>
+          <button type="submit" [disabled]="busy() || !code.value">Verify {{ current.channel.toLowerCase() }}</button>
+        </form>
+      }
+      @if (progress.emailConfirmed && progress.phoneConfirmed) {
+        <form (submit)="$event.preventDefault(); activate()">
+          <h4>Choose a password</h4>
+          <label for="registration-password">Password (15–128 characters)</label>
+          <input id="registration-password" type="password" [formControl]="password" maxlength="128" autocomplete="new-password" [readOnly]="busy()" />
+          <label for="registration-repeat-password">Repeat password</label>
+          <input id="registration-repeat-password" type="password" [formControl]="repeatPassword" maxlength="128" autocomplete="new-password" [readOnly]="busy()" />
+          @if (repeatPassword.touched && password.value !== repeatPassword.value) {
+            <p class="field-error">Passwords do not match.</p>
+          }
+          <button type="submit" [disabled]="busy() || password.invalid || password.value !== repeatPassword.value">Activate account</button>
+        </form>
+      }
+      <button type="button" class="secondary" [disabled]="busy()" (click)="refresh()">Refresh verification status</button>
+    }
+  } @else {
+    <button type="button" [disabled]="busy()" (click)="refresh()">Check registration status</button>
+  }
+  <button type="button" class="secondary" [disabled]="busy()" (click)="exit()">Back</button>
+</div>

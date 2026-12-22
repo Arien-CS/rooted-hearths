@@ -9,11 +9,12 @@ import { AuthService, AuthSession } from '../../core/services/auth.service';
 import { HouseholdInvitationService } from '../../core/services/household-invitation.service';
 import { HouseholdSelectionService } from '../../core/services/household-selection.service';
 import { HouseholdSummary } from '../../core/services/household.service';
+import { RegistrationWizard } from './registration-wizard';
 import { isInvitationToken, parseInvitationFragment } from '../../core/services/invitation-link';
 
 @Component({
   selector: 'app-invitation-recipient',
-  imports: [ReactiveFormsModule],
+  imports: [ReactiveFormsModule, RegistrationWizard],
   templateUrl: './invitation-recipient.html',
   styleUrl: './invitation-recipient.scss'
 })
@@ -27,6 +28,8 @@ export class InvitationRecipient implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
   private readonly resetRequests = new Subject<void>();
 
+  protected readonly registering = signal(false);
+  protected readonly registrationNotice = signal('');
   protected readonly token = signal<string | null>(null);
   protected readonly session = signal<AuthSession | null>(null);
   protected readonly accepted = signal<HouseholdSummary | null>(null);
@@ -46,6 +49,8 @@ export class InvitationRecipient implements OnInit {
       first = false;
       this.resetRequests.next();
       this.accepted.set(null);
+      this.registering.set(false);
+      this.registrationNotice.set('');
       this.code.reset();
       this.error.set('');
       this.token.set(fragment === null ? null : parseInvitationFragment(fragment));
@@ -157,6 +162,27 @@ export class InvitationRecipient implements OnInit {
       },
       error: () => this.error.set('Unable to sign out. Please try again.')
     });
+  }
+
+  protected openRegistration(): void {
+    if (this.busy() || this.session() || this.sessionFailed()) return;
+    this.loginForm.reset();
+    this.error.set('');
+    this.registrationNotice.set('');
+    this.registering.set(true);
+  }
+
+  protected closeRegistration(): void {
+    this.registering.set(false);
+    this.checkSession();
+  }
+
+  protected accountActivated(): void {
+    this.registering.set(false);
+    this.registrationNotice.set(this.token()
+      ? 'Account activated. Sign in, then accept the invitation.'
+      : 'Account activated. Reopen your original invitation link or enter its code to sign in and join.');
+    this.checkSession();
   }
 
   protected leave(): void {

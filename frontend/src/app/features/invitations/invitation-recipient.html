@@ -3,7 +3,13 @@
   @if (error()) {
     <p class="field-error" role="alert">{{ error() }}</p>
   }
-  @if (accepted(); as household) {
+  @if (registrationNotice()) {
+    <p role="status">{{ registrationNotice() }}</p>
+  }
+  @if (registering()) {
+    <app-registration-wizard [invitationToken]="token()"
+      (back)="closeRegistration()" (activated)="accountActivated()" />
+  } @else if (accepted(); as household) {
     <p role="status">You've joined <strong>{{ household.name }}</strong>.</p>
     <button type="button" (click)="leave()">Open dashboard</button>
   } @else {
@@ -14,6 +20,9 @@
           autocomplete="off" spellcheck="false" autocapitalize="off" [readOnly]="busy()" />
         <button type="submit" [disabled]="busy()">Continue</button>
       </form>
+      @if (!session() && !sessionFailed() && !busy()) {
+        <button type="button" class="secondary" (click)="openRegistration()">Resume registration</button>
+      }
     } @else {
       <p>Invitation received. Accept only if you recognize the sender.</p>
       @if (sessionFailed()) {
@@ -34,7 +43,7 @@
           <input id="join-password" type="password" formControlName="password" maxlength="128" autocomplete="current-password" [readOnly]="busy()" />
           <button type="submit" [disabled]="busy() || loginForm.invalid">Sign in</button>
         </form>
-        <p>New-account registration from an invitation will be available in a later update.</p>
+        <button type="button" class="secondary" (click)="openRegistration()" [disabled]="busy()">Create an account</button>
       } @else {
         <p role="status">Checking your session…</p>
       }
