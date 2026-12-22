@@ -65,4 +65,23 @@ describe('HouseholdInvitationService', () => {
     expect(request.request.body).toEqual({});
     request.flush(null);
   });
+  it('accepts only after refreshing CSRF and sends the token in the body', () => {
+    const token = 'A'.repeat(43);
+    const url = '/api/household-invitations/accept';
+    const household = { id: 'joined', name: 'Test home', role: 'Member' as const };
+    service.accept(token).subscribe(result => expect(result).toEqual(household));
+    http.expectNone(url);
+    http.expectOne('/api/auth/csrf').flush(null);
+    const request = http.expectOne(url);
+    expect(request.request.method).toBe('POST');
+    expect(request.request.body).toEqual({ token });
+    request.flush(household);
+  });
+
+  it('does not accept when CSRF refresh fails', () => {
+    const url = '/api/household-invitations/accept';
+    service.accept('A'.repeat(43)).subscribe({ error: error => expect(error.status).toBe(403) });
+    http.expectOne('/api/auth/csrf').flush(null, { status: 403, statusText: 'Forbidden' });
+    http.expectNone(url);
+  });
 });

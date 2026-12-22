@@ -7,13 +7,18 @@
     @if (created(); as result) {
       <div class="invitation-code">
         <h4>Invitation created</h4>
-        <p>Share this private code with the intended recipient. It cannot be retrieved after you close this panel.</p>
+        <p>Share the private invitation link or code only with the intended recipient. Neither can be retrieved after you close this panel.</p>
+        <label for="invitation-link">Invitation link</label>
+        <input id="invitation-link" #invitationLink type="text"
+          [value]="inviteLink()" readonly autocomplete="off" spellcheck="false" autocapitalize="off" />
+        <p>The recipient must be able to reach this app. Localhost links work only on this computer.</p>
         <label for="invitation-code">Invitation code</label>
         <input id="invitation-code" #invitationToken type="text"
           [value]="result.token" readonly autocomplete="off" spellcheck="false"
           autocapitalize="off" />
         <div class="invite-actions">
           <button type="button" (click)="copyCode()" [disabled]="busy()">Copy code</button>
+          <button type="button" (click)="copyLink()" [disabled]="busy()">Copy link</button>
           <button type="button" class="secondary-button" (click)="discardCode()" [disabled]="busy()">Done</button>
         </div>
         @if (copyStatus()) {

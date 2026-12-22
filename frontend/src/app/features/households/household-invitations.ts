@@ -2,12 +2,13 @@ import {
   Component, DestroyRef, ElementRef, OnInit, computed, inject, input,
   output, signal, viewChild
 } from '@angular/core';
-import { DatePipe } from '@angular/common';
+import { DatePipe, DOCUMENT } from '@angular/common';
 import { FormControl, ReactiveFormsModule, Validators } from '@angular/forms';
 import { HttpErrorResponse } from '@angular/common/http';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { finalize } from 'rxjs';
+import { buildInvitationLink } from '../../core/services/invitation-link';
 import {
   CreatedInvitation, HouseholdInvitationService, HouseholdInvitationSummary
 } from '../../core/services/household-invitation.service';
@@ -26,10 +27,16 @@ export class HouseholdInvitations implements OnInit {
   private readonly service = inject(HouseholdInvitationService);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly document = inject(DOCUMENT);
+  private readonly linkInput = viewChild<ElementRef<HTMLInputElement>>('invitationLink');
   private readonly tokenInput = viewChild<ElementRef<HTMLInputElement>>('invitationToken');
 
   protected readonly invitations = signal<HouseholdInvitationSummary[]>([]);
   protected readonly created = signal<CreatedInvitation | null>(null);
+  protected readonly inviteLink = computed(() => {
+    const result = this.created();
+    return result ? buildInvitationLink(result.token, this.document.baseURI) : '';
+  });
   protected readonly loading = signal(false);
   protected readonly creating = signal(false);
   protected readonly revokingId = signal<string | null>(null);
@@ -201,7 +208,15 @@ export class HouseholdInvitations implements OnInit {
     });
   }
 
-  protected async copyCode(): Promise<void> {
+  protected copyCode(): Promise<void> {
+    return this.copy(false);
+  }
+
+  protected copyLink(): Promise<void> {
+    return this.copy(true);
+  }
+
+  private async copy(link: boolean): Promise<void> {
     const code = this.created();
     if (!code || this.busy()) {
       return;
@@ -216,14 +231,14 @@ export class HouseholdInvitations implements OnInit {
       if (!navigator.clipboard?.writeText) {
         throw new Error('Clipboard unavailable');
       }
-      await navigator.clipboard.writeText(code.token);
+      await navigator.clipboard.writeText(link ? this.inviteLink() : code.token);
       if (!this.destroyRef.destroyed && this.created() === code) {
-        this.copyStatus.set('Invitation code copied.');
+        this.copyStatus.set(link ? 'Invitation link copied.' : 'Invitation code copied.');
       }
     } catch {
       if (!this.destroyRef.destroyed && this.created() === code) {
-        this.tokenInput()?.nativeElement.select();
-        this.copyStatus.set('Select and copy the code manually.');
+        (link ? this.linkInput() : this.tokenInput())?.nativeElement.select();
+        this.copyStatus.set(link ? 'Select and copy the link manually.' : 'Select and copy the code manually.');
       }
     }
   }

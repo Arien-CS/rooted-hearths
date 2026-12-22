@@ -1,4 +1,5 @@
 import { Routes } from '@angular/router';
+import { InvitationRecipient } from './features/invitations/invitation-recipient';
 import { Login } from './features/auth/login';
 import { Dashboard } from './features/dashboard/dashboard';
 import { HouseholdManagement } from './features/households/household-management';
@@ -13,6 +14,10 @@ export const routes: Routes = [
   {
     path: 'login',
     component: Login
+  },
+  {
+    path: 'invite',
+    component: InvitationRecipient
   },
   {
     path: 'dashboard',

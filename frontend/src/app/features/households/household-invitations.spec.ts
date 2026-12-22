@@ -21,7 +21,7 @@ describe('HouseholdInvitations', () => {
     expiresAtUtc: new Date(Date.now() + 86_400_000).toISOString(),
     status: 'Pending'
   };
-  const code = 'fictional-one-time-invitation-code';
+  const code = 'A'.repeat(43);
 
   beforeEach(async () => {
     list.mockReset().mockReturnValue(of([]));
@@ -92,11 +92,17 @@ describe('HouseholdInvitations', () => {
     const field: HTMLInputElement = fixture.nativeElement.querySelector('#invitation-code');
     expect(field.value).toBe(code);
     expect(field.readOnly).toBe(true);
+    const link: HTMLInputElement = fixture.nativeElement.querySelector('#invitation-link');
+    const url = new URL(link.value);
+    expect(url.pathname.endsWith('/invite')).toBe(true);
+    expect(url.search).toBe('');
+    expect(new URLSearchParams(url.hash.slice(1)).get('token')).toBe(code);
     // A second issuance cannot erase the only copy accidentally.
     submit();
     expect(create).toHaveBeenCalledTimes(1);
     click('.invitation-code .secondary-button');
     expect(fixture.nativeElement.querySelector('#invitation-code')).toBeNull();
+    expect(fixture.nativeElement.querySelector('#invitation-link')).toBeNull();
     expect(fixture.nativeElement.textContent).not.toContain(code);
   });
 
@@ -116,6 +122,13 @@ describe('HouseholdInvitations', () => {
       fixture.detectChanges();
       expect(writeText).toHaveBeenCalledWith(code);
       expect(fixture.nativeElement.textContent).toContain('Invitation code copied.');
+      click('.invitation-code .invite-actions button:nth-child(2)');
+      await Promise.resolve();
+      fixture.detectChanges();
+      expect(writeText).toHaveBeenLastCalledWith(
+        fixture.nativeElement.querySelector('#invitation-link').value
+      );
+      expect(fixture.nativeElement.textContent).toContain('Invitation link copied.');
     } finally {
       if (original) {
         Object.defineProperty(navigator, 'clipboard', original);

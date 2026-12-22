@@ -1,6 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable, switchMap } from 'rxjs';
+import { HouseholdSummary } from './household.service';
 import { AuthService } from './auth.service';
 
 export interface HouseholdInvitationSummary {
@@ -43,6 +44,12 @@ export class HouseholdInvitationService {
       switchMap(() => this.http.post<void>(
         `${this.url(householdId)}/${encodeURIComponent(invitationId)}/revoke`, {}
       ))
+    );
+  }
+
+  accept(token: string): Observable<HouseholdSummary> {
+    return this.auth.refreshCsrfToken().pipe(
+      switchMap(() => this.http.post<HouseholdSummary>('/api/household-invitations/accept', { token }))
     );
   }
 
