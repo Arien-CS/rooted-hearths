@@ -22,8 +22,19 @@
     Back to dashboard
   </button>
 
+  @if (departureNotice()) {
+    <p role="status">{{ departureNotice() }}</p>
+  }
+
   @if (loading()) {
     <p role="status">Loading households...</p>
+  } @else if (departureRefreshRequired()) {
+    @if (leaving()) {
+      <p role="status">Refreshing households...</p>
+    } @else {
+      <button type="button" class="secondary-button household-retry"
+        [disabled]="busy()" (click)="loadHouseholds()">Retry loading households</button>
+    }
   } @else {
 
     @if (households().length > 1) {
@@ -119,6 +130,30 @@
           </section>
         }
 
+        <div class="leave-section">
+          @if (leaving()) {
+            <p role="status">Leaving household...</p>
+          } @else if (!confirmingLeave()) {
+            <button type="button" class="danger-outline leave-start"
+              [disabled]="busy()" (click)="beginLeave()">Leave household</button>
+          } @else {
+            <div class="leave-confirmation" role="group" aria-label="Confirm household departure">
+              <h4>Leave {{ household.name }}?</h4>
+              <p>You will lose access to this household. Your account and other households will remain unchanged.
+                An existing invitation cannot restore your access.</p>
+              @if (household.role === 'Owner') {
+                <p>Another active owner must remain before you can leave.</p>
+              }
+              <div class="delete-actions">
+                <button type="button" class="secondary-button leave-cancel"
+                  [disabled]="busy()" (click)="cancelLeave()">Cancel</button>
+                <button type="button" class="danger-button leave-confirm"
+                  [disabled]="busy()" (click)="leaveHousehold()">Confirm departure</button>
+              </div>
+            </div>
+          }
+        </div>
+
         @if (canDelete()) {
           <div class="delete-section">
             @if (!confirmingDelete()) {
@@ -203,7 +238,7 @@
 
     <button
       type="submit"
-      [disabled]="busy()">
+      [disabled]="busy() || departureRefreshRequired()">
 
       {{ creating() ? 'Creating...' : 'Create household' }}
 

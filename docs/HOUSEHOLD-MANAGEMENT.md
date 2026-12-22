@@ -51,7 +51,7 @@ Owners and administrators can manage invitations for the selected household; the
 
 Every active member may view the directory of their selected active household. The backend authorizes the caller and fetches active, non-pending members in one database query. Anonymous requests return 401; missing, deleted or inaccessible households return 404. The response contains only user identifiers, display names, household roles, join timestamps and a caller indicator, never private email addresses, phone numbers, account credentials or verification state.
 
-The directory loads explicitly on expansion and can be refreshed. Switching households or closing the panel destroys the component and discards its state. Revoked access is enforced on the next request; real-time revocation notification is not implemented yet. Member removal is available in the member directory; voluntary departure is available via the backend; reinstatement and ownership transfer remain separate future mutations.
+The directory loads explicitly on expansion and can be refreshed. Switching households or closing the panel destroys the component and discards its state. Revoked access is enforced on the next request; real-time revocation notification is not implemented yet. Member removal is available in the member directory; voluntary departure is available in household management; reinstatement and ownership transfer remain separate future mutations.
 
 ## Non-owner role management
 
@@ -112,5 +112,12 @@ The existing audit constraint is extended to allow the Owner role only for
 self-departure. Existing audit data is preserved. Prior role, account, historical
 data and other household memberships are unchanged. Old invitations cannot
 reactivate revoked memberships and invitations issued by departing managers
-fail current issuer authorization. No UI departure control is added yet;
-reinstatement, ownership transfer and real-time revocation remain future work.
+fail current issuer authorization. The management page provides a named Leave household confirmation for every
+active role and explains the last-owner requirement for owners. Server-side
+authorization remains authoritative. The client refreshes CSRF and submits the
+expected role, blocks concurrent mutations, and reloads accessible households
+after a successful or ambiguous departure. It closes stale panels and clears
+saved selection before reloading, then saves the next accessible household
+or leaves selection empty. If refresh fails, the page offers an explicit
+retry without repeating the departure. Reinstatement, ownership transfer
+and real-time revocation remain future work.

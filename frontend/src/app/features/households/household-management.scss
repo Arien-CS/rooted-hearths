@@ -108,6 +108,7 @@ form {
 }
 
 .delete-section,
+.leave-section,
 .invitation-section,
 .recently-deleted {
   border-top: 1px solid var(--rh-border);
@@ -171,4 +172,15 @@ form {
   color: var(--rh-muted);
   margin: 4px 0 0;
   font-size: 0.9rem;
+}
+
+
+.leave-confirmation {
+  display: grid;
+  gap: 12px;
+}
+
+.leave-confirmation h4,
+.leave-confirmation p {
+  margin: 0;
 }

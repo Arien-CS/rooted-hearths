@@ -198,4 +198,21 @@ describe('HouseholdService', () => {
     httpMock.expectOne('/api/auth/csrf').flush(null, { status: 403, statusText: 'Forbidden' });
     httpMock.expectNone('/api/households/house/members/user/remove');
   });
+  it('refreshes CSRF before leaving and encodes the household identifier', () => {
+    const url = '/api/households/test%20house/leave';
+    service.leaveHousehold('test house', 'Owner').subscribe();
+    httpMock.expectNone(url);
+    httpMock.expectOne('/api/auth/csrf').flush(null);
+    const request = httpMock.expectOne(url);
+    expect(request.request.method).toBe('POST');
+    expect(request.request.body).toEqual({ expectedRole: 'Owner' });
+    request.flush(null);
+  });
+
+  it('does not leave a household when CSRF initialization fails', () => {
+    service.leaveHousehold('house', 'Member')
+      .subscribe({ error: error => expect(error.status).toBe(403) });
+    httpMock.expectOne('/api/auth/csrf').flush(null, { status: 403, statusText: 'Forbidden' });
+    httpMock.expectNone('/api/households/house/leave');
+  });
 });

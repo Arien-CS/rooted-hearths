@@ -18,6 +18,7 @@ describe('HouseholdManagement', () => {
   const getMembers = vi.fn();
   const changeMemberRole = vi.fn();
   const removeMember = vi.fn();
+  const leaveHousehold = vi.fn();
   const createHousehold = vi.fn();
   const renameHousehold = vi.fn();
   const getDeletedHouseholds = vi.fn();
@@ -50,6 +51,7 @@ describe('HouseholdManagement', () => {
     getMembers.mockReset().mockReturnValue(of([]));
     changeMemberRole.mockReset().mockReturnValue(of(undefined));
     removeMember.mockReset().mockReturnValue(of(undefined));
+    leaveHousehold.mockReset().mockReturnValue(of(undefined));
     createHousehold.mockReset();
     renameHousehold.mockReset();
     getDeletedHouseholds.mockReset();
@@ -82,6 +84,7 @@ describe('HouseholdManagement', () => {
             getMembers,
             changeMemberRole,
             removeMember,
+            leaveHousehold,
             createHousehold,
             renameHousehold,
             getDeletedHouseholds,
@@ -729,5 +732,137 @@ describe('HouseholdManagement', () => {
     expect(getMembers).toHaveBeenCalledTimes(3);
     expect(removeMember).toHaveBeenCalledTimes(1);
     expect(fixture.nativeElement.querySelector('.remove-member')).toBeNull();
+  });
+
+  it('requires confirmation, blocks duplicate departure and switches to another accessible household', () => {
+    fixture.destroy();
+    getHouseholds.mockClear();
+    getHouseholds.mockReturnValueOnce(of([secondHousehold, household]))
+      .mockReturnValue(of([household]));
+    const response = new Subject<void>();
+    leaveHousehold.mockReturnValue(response);
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+    click('.members-toggle');
+    click('.leave-start');
+    expect(fixture.nativeElement.querySelector('.leave-confirmation').textContent)
+      .toContain(secondHousehold.name);
+    expect(leaveHousehold).not.toHaveBeenCalled();
+    click('.leave-cancel');
+    expect(leaveHousehold).not.toHaveBeenCalled();
+    click('.leave-start');
+    const confirm: HTMLButtonElement = fixture.nativeElement.querySelector('.leave-confirm');
+    confirm.click();
+    confirm.click();
+    fixture.detectChanges();
+    expect(leaveHousehold).toHaveBeenCalledTimes(1);
+    expect(leaveHousehold).toHaveBeenCalledWith(secondHousehold.id, 'Member');
+    const options: NodeListOf<HTMLButtonElement> = fixture.nativeElement.querySelectorAll('.household-option');
+    expect(options[1].disabled).toBe(true);
+    expect(fixture.nativeElement.querySelector('.dashboard-back').disabled).toBe(true);
+    expect(fixture.nativeElement.textContent).toContain('Leaving household');
+    response.next();
+    response.complete();
+    fixture.detectChanges();
+    expect(getHouseholds).toHaveBeenCalledTimes(2);
+    expect(clearSelection).toHaveBeenCalledWith(userId);
+    expect(saveSelection).toHaveBeenLastCalledWith(userId, household.id);
+    expect(fixture.nativeElement.querySelector('.selected-household h3').textContent)
+      .toContain(household.name);
+    expect(fixture.nativeElement.querySelector('#household-members-panel')).toBeNull();
+    expect(fixture.nativeElement.querySelectorAll('.household-option')).toHaveLength(1);
+    expect(fixture.nativeElement.textContent).toContain('You left ' + secondHousehold.name);
+  });
+
+  it('clears saved selection after leaving the final accessible household', () => {
+    fixture.destroy();
+    getHouseholds.mockClear();
+    getHouseholds.mockReturnValueOnce(of([secondHousehold])).mockReturnValue(of([]));
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+    saveSelection.mockClear();
+    click('.leave-start');
+    click('.leave-confirm');
+    expect(leaveHousehold).toHaveBeenCalledWith(secondHousehold.id, 'Member');
+    expect(clearSelection).toHaveBeenCalledWith(userId);
+    expect(saveSelection).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.querySelector('.selected-household')).toBeNull();
+    expect(fixture.nativeElement.textContent).toContain("You don't belong to any households yet.");
+    expect(logout).not.toHaveBeenCalled();
+  });
+
+  it('explains last-owner denial and preserves household selection', () => {
+    fixture.destroy();
+    getHouseholds.mockClear();
+    getHouseholds.mockReturnValue(of([household]));
+    leaveHousehold.mockReturnValue(throwError(() => new HttpErrorResponse({
+      status: 403, error: { message: 'The last active owner cannot leave the household.' }
+    })));
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+    clearSelection.mockClear();
+    click('.leave-start');
+    expect(fixture.nativeElement.querySelector('.leave-confirmation').textContent)
+      .toContain('Another active owner');
+    click('.leave-confirm');
+    expect(leaveHousehold).toHaveBeenCalledWith(household.id, 'Owner');
+    expect(clearSelection).not.toHaveBeenCalled();
+    expect(getHouseholds).toHaveBeenCalledTimes(1);
+    expect(fixture.nativeElement.textContent).toContain('The last active owner cannot leave');
+    expect(fixture.nativeElement.querySelector('.selected-household h3').textContent)
+      .toContain(household.name);
+  });
+
+  it('refreshes roles after a stale departure request without automatically repeating it', () => {
+    fixture.destroy();
+    getHouseholds.mockClear();
+    getHouseholds.mockReturnValueOnce(of([secondHousehold]))
+      .mockReturnValue(of([{ ...secondHousehold, role: 'Administrator' }]));
+    leaveHousehold.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 409 })));
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+    click('.leave-start');
+    click('.leave-confirm');
+    expect(getHouseholds).toHaveBeenCalledTimes(2);
+    expect(leaveHousehold).toHaveBeenCalledTimes(1);
+    expect(fixture.nativeElement.textContent).toContain('Your membership role changed');
+    expect(fixture.nativeElement.querySelector('.selected-household').textContent)
+      .toContain('Administrator');
+    expect(fixture.nativeElement.querySelector('.leave-confirmation')).toBeNull();
+  });
+
+  it('clears stale selection on failed refresh and retries only the household list', () => {
+    fixture.destroy();
+    getHouseholds.mockClear();
+    getHouseholds.mockReturnValueOnce(of([secondHousehold]))
+      .mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 500 })))
+      .mockReturnValue(of([household]));
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+    click('.leave-start');
+    click('.leave-confirm');
+    expect(fixture.nativeElement.querySelector('.selected-household')).toBeNull();
+    expect(clearSelection).toHaveBeenCalledWith(userId);
+    expect(fixture.nativeElement.textContent).toContain('You left the household, but the household list could not be refreshed');
+    click('.household-retry');
+    expect(leaveHousehold).toHaveBeenCalledTimes(1);
+    expect(getHouseholds).toHaveBeenCalledTimes(3);
+    expect(saveSelection).toHaveBeenLastCalledWith(userId, household.id);
+    expect(fixture.nativeElement.querySelector('.selected-household h3').textContent)
+      .toContain(household.name);
+  });
+
+  it('cancels departure confirmation when switching households', () => {
+    fixture.destroy();
+    getHouseholds.mockClear();
+    getHouseholds.mockReturnValue(of([secondHousehold, household]));
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+    click('.leave-start');
+    const options: NodeListOf<HTMLButtonElement> = fixture.nativeElement.querySelectorAll('.household-option');
+    options[1].click();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.leave-confirmation')).toBeNull();
+    expect(leaveHousehold).not.toHaveBeenCalled();
   });
 });
