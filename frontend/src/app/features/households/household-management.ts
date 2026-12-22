@@ -64,6 +64,7 @@ export class HouseholdManagement {
     this.selectedHousehold()?.role === 'Owner'
   );
 
+  protected readonly membersBusy = signal(false);
   protected readonly membersOpen = signal(false);
   protected readonly invitationsOpen = signal(false);
   protected readonly invitationsBusy = signal(false);
@@ -87,7 +88,7 @@ export class HouseholdManagement {
   protected readonly busy = computed(() =>
     this.loading() || this.loadingDeleted() || this.creating()
     || this.renaming() || this.deleting() || this.restoringId() !== null
-    || this.signingOut() || this.invitationsBusy()
+    || this.signingOut() || this.invitationsBusy() || this.membersBusy()
   );
 
   protected readonly confirmationName = new FormControl('', {
@@ -135,6 +136,7 @@ export class HouseholdManagement {
         if (this.userId !== session.userId) {
           this.closeInvitations();
           this.membersOpen.set(false);
+          this.membersBusy.set(false);
           this.selectedId.set(null);
         }
         this.userId = session.userId;
@@ -249,6 +251,7 @@ export class HouseholdManagement {
     if (this.selectedId() !== household.id) {
       this.closeInvitations();
       this.membersOpen.set(false);
+      this.membersBusy.set(false);
     }
     this.selectedId.set(household.id);
     this.cancelDelete();
@@ -262,6 +265,7 @@ export class HouseholdManagement {
   private clearSelection(): void {
     this.closeInvitations();
     this.membersOpen.set(false);
+    this.membersBusy.set(false);
     this.selectedId.set(null);
     this.renameName.reset();
     this.cancelDelete();

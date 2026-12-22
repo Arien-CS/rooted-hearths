@@ -1,6 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { HttpErrorResponse } from '@angular/common/http';
 import { vi } from 'vitest';
 
@@ -16,6 +16,7 @@ describe('HouseholdManagement', () => {
   const getHouseholds = vi.fn();
   const listInvitations = vi.fn();
   const getMembers = vi.fn();
+  const changeMemberRole = vi.fn();
   const createHousehold = vi.fn();
   const renameHousehold = vi.fn();
   const getDeletedHouseholds = vi.fn();
@@ -46,6 +47,7 @@ describe('HouseholdManagement', () => {
     getHouseholds.mockReset();
     listInvitations.mockReset().mockReturnValue(of([]));
     getMembers.mockReset().mockReturnValue(of([]));
+    changeMemberRole.mockReset().mockReturnValue(of(undefined));
     createHousehold.mockReset();
     renameHousehold.mockReset();
     getDeletedHouseholds.mockReset();
@@ -76,6 +78,7 @@ describe('HouseholdManagement', () => {
           useValue: {
             getHouseholds,
             getMembers,
+            changeMemberRole,
             createHousehold,
             renameHousehold,
             getDeletedHouseholds,
@@ -556,5 +559,73 @@ describe('HouseholdManagement', () => {
     expect(fixture.nativeElement.textContent).toContain('This household is no longer accessible.');
     expect(fixture.nativeElement.textContent).not.toContain('Private member name');
     expect(fixture.nativeElement.querySelector('.refresh-members')).toBeNull();
+  });
+  const directoryOwner = {
+    userId, displayName: 'Fictional owner', role: 'Owner',
+    joinedAtUtc: '2026-01-01T00:00:00Z', isCurrentUser: true
+  };
+  const directoryMember = {
+    userId: 'other-user', displayName: 'Fictional member', role: 'Member',
+    joinedAtUtc: '2026-01-01T00:00:00Z', isCurrentUser: false
+  };
+
+  it('requires confirmation, blocks switching during the mutation, and refreshes roles', () => {
+    fixture.destroy();
+    getHouseholds.mockReturnValue(of([household, secondHousehold]));
+    getMembers.mockReturnValueOnce(of([directoryOwner, directoryMember]))
+      .mockReturnValue(of([directoryOwner, { ...directoryMember, role: 'Administrator' }]));
+    const response = new Subject<void>();
+    changeMemberRole.mockReturnValue(response);
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+    click('.members-toggle');
+    expect(fixture.nativeElement.querySelectorAll('.change-member-role')).toHaveLength(1);
+    click('.change-member-role');
+    expect(changeMemberRole).not.toHaveBeenCalled();
+    click('.cancel-role-change');
+    expect(changeMemberRole).not.toHaveBeenCalled();
+    click('.change-member-role');
+    click('.confirm-role-change');
+    expect(changeMemberRole).toHaveBeenCalledWith(household.id, directoryMember.userId,
+      'Member', 'Administrator');
+    const options: NodeListOf<HTMLButtonElement> =
+      fixture.nativeElement.querySelectorAll('.household-option');
+    expect(options[1].disabled).toBe(true);
+    response.next();
+    response.complete();
+    fixture.detectChanges();
+    expect(getMembers).toHaveBeenCalledTimes(2);
+    expect(fixture.nativeElement.textContent).toContain('Member role updated.');
+    expect(fixture.nativeElement.querySelector('.change-member-role').textContent)
+      .toContain('Demote to member');
+    expect(options[1].disabled).toBe(false);
+  });
+
+  it('does not offer role management to administrators or members', () => {
+    fixture.destroy();
+    getHouseholds.mockReturnValue(of([{ ...household, role: 'Administrator' }]));
+    getMembers.mockReturnValue(of([{ ...directoryOwner, role: 'Administrator' }, directoryMember]));
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+    click('.members-toggle');
+    expect(fixture.nativeElement.querySelector('.change-member-role')).toBeNull();
+    expect(changeMemberRole).not.toHaveBeenCalled();
+  });
+
+  it('discards stale directory state on a role conflict and requires refresh', () => {
+    fixture.destroy();
+    getHouseholds.mockReturnValue(of([household]));
+    getMembers.mockReturnValue(of([directoryOwner, directoryMember]));
+    changeMemberRole.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 409 })));
+    fixture = TestBed.createComponent(HouseholdManagement);
+    fixture.detectChanges();
+    click('.members-toggle');
+    click('.change-member-role');
+    click('.confirm-role-change');
+    expect(fixture.nativeElement.textContent).toContain('Refresh to check current membership');
+    expect(fixture.nativeElement.querySelector('.change-member-role')).toBeNull();
+    click('.refresh-members');
+    expect(getMembers).toHaveBeenCalledTimes(2);
+    expect(fixture.nativeElement.querySelector('.change-member-role')).not.toBeNull();
   });
 });

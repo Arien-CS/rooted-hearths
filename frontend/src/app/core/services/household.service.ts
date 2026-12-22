@@ -9,6 +9,8 @@ export interface HouseholdSummary {
   role: 'Owner' | 'Administrator' | 'Member';
 }
 
+export type ManageableHouseholdRole = 'Member' | 'Administrator';
+
 export interface HouseholdMemberSummary {
   userId: string;
   displayName: string;
@@ -46,6 +48,16 @@ export class HouseholdService {
   getMembers(householdId: string): Observable<HouseholdMemberSummary[]> {
     return this.http.get<HouseholdMemberSummary[]>(
       `/api/households/${encodeURIComponent(householdId)}/members`
+    );
+  }
+
+  changeMemberRole(householdId: string, userId: string,
+    expectedRole: ManageableHouseholdRole, role: ManageableHouseholdRole): Observable<void> {
+    return this.auth.refreshCsrfToken().pipe(
+      switchMap(() => this.http.patch<void>(
+        `/api/households/${encodeURIComponent(householdId)}/members/${encodeURIComponent(userId)}/role`,
+        { expectedRole, role }
+      ))
     );
   }
 

@@ -607,6 +607,134 @@ public class AuthenticationIntegrationTests
     }
 
     [Fact]
+    public async Task HouseholdMembers_OnlyOwnersCanChangeNonOwnerRoles()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        using var ownerClient = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = true
+        });
+        using var otherClient = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = true
+        });
+        using var anonymous = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = false
+        });
+        var ownerEmail = await CreateTestUserAsync(factory);
+        var otherEmail = await CreateTestUserAsync(factory);
+
+        try
+        {
+            var ownerToken = await LoginForInvitationAsync(ownerClient, ownerEmail);
+            var otherToken = await LoginForInvitationAsync(otherClient, otherEmail);
+            var household = await CreateInvitationTestHouseholdAsync(ownerClient, ownerToken,
+                "Role Management Test");
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var owner = await database.Users.SingleAsync(user => user.Email == ownerEmail);
+            var other = await database.Users.SingleAsync(user => user.Email == otherEmail);
+            var path = $"/api/households/{household.Id}/members/{other.Id}/role";
+            var ownerPath = $"/api/households/{household.Id}/members/{owner.Id}/role";
+
+            async Task<HttpStatusCode> ChangeAsync(HttpClient client, string endpoint,
+                string? csrf, string expected = "Member", string role = "Administrator")
+            {
+                using var response = await SendApiRequestAsync(client, HttpMethod.Patch, endpoint,
+                    csrf, new { ExpectedRole = expected, Role = role });
+                return response.StatusCode;
+            }
+
+            Assert.Equal(HttpStatusCode.Unauthorized, await ChangeAsync(anonymous, path, null));
+            Assert.Equal(HttpStatusCode.NotFound, await ChangeAsync(otherClient, path, otherToken));
+            Assert.Equal(HttpStatusCode.NotFound, await ChangeAsync(ownerClient, path, ownerToken));
+
+            var membership = new HouseholdMembership
+            {
+                HouseholdId = household.Id,
+                UserId = other.Id,
+                Role = HouseholdRole.Member,
+                Status = MembershipStatus.Active
+            };
+            database.HouseholdMemberships.Add(membership);
+            await database.SaveChangesAsync();
+
+            Assert.Equal(HttpStatusCode.BadRequest, await ChangeAsync(ownerClient, path, null));
+            Assert.Equal(HttpStatusCode.Forbidden, await ChangeAsync(otherClient, path, otherToken));
+            Assert.Equal(HttpStatusCode.Forbidden, await ChangeAsync(ownerClient, ownerPath, ownerToken));
+            Assert.Equal(HttpStatusCode.BadRequest, await ChangeAsync(ownerClient, path, ownerToken,
+                role: "Owner"));
+            Assert.Equal(HttpStatusCode.BadRequest, await ChangeAsync(ownerClient, path, ownerToken,
+                expected: "0", role: "1"));
+            Assert.Equal(HttpStatusCode.NotFound, await ChangeAsync(ownerClient,
+                $"/api/households/{Guid.NewGuid()}/members/{other.Id}/role", ownerToken));
+
+            // Both callers submit from the same snapshot. The database lock and
+            // expected-role guard allow exactly one promotion.
+            var simultaneous = await Task.WhenAll(
+                ChangeAsync(ownerClient, path, ownerToken),
+                ChangeAsync(ownerClient, path, ownerToken));
+            Assert.Contains(HttpStatusCode.NoContent, simultaneous);
+            Assert.Contains(HttpStatusCode.Conflict, simultaneous);
+
+            var directory = await otherClient.GetFromJsonAsync<HouseholdMemberSummary[]>(
+                $"/api/households/{household.Id}/members");
+            Assert.NotNull(directory);
+            Assert.Equal("Administrator", Assert.Single(directory!, member => member.IsCurrentUser).Role);
+
+            // A promoted user can use existing administrator permissions on
+            // their same session, but cannot manage roles.
+            using var renamed = await SendApiRequestAsync(otherClient, HttpMethod.Patch,
+                $"/api/households/{household.Id}", otherToken, new { Name = "Renamed by admin" });
+            Assert.Equal(HttpStatusCode.OK, renamed.StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, await ChangeAsync(otherClient, ownerPath, otherToken,
+                "Administrator", "Member"));
+            Assert.Equal(HttpStatusCode.NoContent, await ChangeAsync(ownerClient, path, ownerToken,
+                "Administrator", "Member"));
+            using var deniedRename = await SendApiRequestAsync(otherClient, HttpMethod.Patch,
+                $"/api/households/{household.Id}", otherToken, new { Name = "Denied rename" });
+            Assert.Equal(HttpStatusCode.Forbidden, deniedRename.StatusCode);
+
+            await database.Entry(membership).ReloadAsync();
+            Assert.Equal(HouseholdRole.Member, membership.Role);
+            // Simulate another owner, which this endpoint must never demote.
+            membership.Role = HouseholdRole.Owner;
+            await database.SaveChangesAsync();
+            Assert.Equal(HttpStatusCode.Forbidden, await ChangeAsync(ownerClient, path, ownerToken,
+                "Administrator", "Member"));
+            await database.Entry(membership).ReloadAsync();
+            Assert.Equal(HouseholdRole.Owner, membership.Role);
+
+            membership.Role = HouseholdRole.Member;
+            membership.Status = MembershipStatus.Inactive;
+            await database.SaveChangesAsync();
+            Assert.Equal(HttpStatusCode.NotFound, await ChangeAsync(ownerClient, path, ownerToken));
+            membership.Status = MembershipStatus.Revoked;
+            await database.SaveChangesAsync();
+            Assert.Equal(HttpStatusCode.NotFound, await ChangeAsync(ownerClient, path, ownerToken));
+            membership.Status = MembershipStatus.Active;
+            await database.SaveChangesAsync();
+            using var deletion = await SendApiRequestAsync(ownerClient, HttpMethod.Post,
+                $"/api/households/{household.Id}/delete", ownerToken,
+                new { ConfirmationName = "Renamed by admin" });
+            Assert.Equal(HttpStatusCode.NoContent, deletion.StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, await ChangeAsync(ownerClient, path, ownerToken));
+        }
+        finally
+        {
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, otherEmail);
+        }
+    }
+
+    [Fact]
     public async Task Households_PreventDuplicateNamesPerUser()
     {
         using var baseFactory =

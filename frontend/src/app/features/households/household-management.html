@@ -97,7 +97,8 @@
             {{ membersOpen() ? 'Close members' : 'View members' }}
           </button>
           @if (membersOpen()) {
-            <app-household-members [householdId]="household.id" [disabled]="busy()" />
+            <app-household-members [householdId]="household.id" [disabled]="busy()"
+              (mutationBusy)="membersBusy.set($event)" />
           }
         </section>
 

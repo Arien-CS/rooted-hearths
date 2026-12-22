@@ -41,7 +41,7 @@
   color: var(--rh-accent);
 }
 
-.refresh-members {
+.refresh-members, .change-member-role, .cancel-role-change {
   background: var(--rh-input);
   color: var(--rh-accent);
   border: 1px solid var(--rh-border);
@@ -49,4 +49,18 @@
   &:hover:not(:disabled) {
     background: var(--rh-subtle);
   }
+}
+
+.role-confirmation {
+  margin-top: 12px;
+  border: 1px solid var(--rh-border);
+  border-radius: 10px;
+  padding: 12px;
+  background: var(--rh-input);
+}
+
+.role-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }

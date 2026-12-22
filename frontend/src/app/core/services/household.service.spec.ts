@@ -164,4 +164,21 @@ describe('HouseholdService', () => {
     expect(request.request.method).toBe('POST');
     request.flush(household);
   });
+  it('refreshes CSRF before changing a role and encodes both identifiers', () => {
+    const url = '/api/households/test%20house/members/test%20user/role';
+    service.changeMemberRole('test house', 'test user', 'Member', 'Administrator').subscribe();
+    httpMock.expectNone(url);
+    httpMock.expectOne('/api/auth/csrf').flush(null);
+    const request = httpMock.expectOne(url);
+    expect(request.request.method).toBe('PATCH');
+    expect(request.request.body).toEqual({ expectedRole: 'Member', role: 'Administrator' });
+    request.flush(null);
+  });
+
+  it('does not change roles when CSRF initialization fails', () => {
+    service.changeMemberRole('house', 'user', 'Member', 'Administrator')
+      .subscribe({ error: error => expect(error.status).toBe(403) });
+    httpMock.expectOne('/api/auth/csrf').flush(null, { status: 403, statusText: 'Forbidden' });
+    httpMock.expectNone('/api/households/house/members/user/role');
+  });
 });

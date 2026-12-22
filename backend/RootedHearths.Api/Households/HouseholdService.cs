@@ -414,6 +414,81 @@ public class HouseholdService
             .ToList();
     }
 
+    public async Task<HouseholdRoleChangeStatus> ChangeMemberRoleAsync(
+        Guid actorId, Guid householdId, Guid targetId,
+        HouseholdRole expectedRole, HouseholdRole newRole,
+        CancellationToken cancellationToken = default)
+    {
+        if (actorId == Guid.Empty || householdId == Guid.Empty || targetId == Guid.Empty
+            || expectedRole is not (HouseholdRole.Member or HouseholdRole.Administrator)
+            || newRole is not (HouseholdRole.Member or HouseholdRole.Administrator)
+            || expectedRole == newRole)
+        {
+            return HouseholdRoleChangeStatus.InvalidInput;
+        }
+
+        // Preliminary access check avoids taking locks for unrelated accounts.
+        // This is not the authorization decision for the mutation.
+        var access = await GetAsync(actorId, householdId, cancellationToken);
+        if (access is null)
+            return HouseholdRoleChangeStatus.NotFound;
+        if (access.Role != nameof(HouseholdRole.Owner) || actorId == targetId)
+            return HouseholdRoleChangeStatus.Forbidden;
+        if (!await _database.HouseholdMemberships.AnyAsync(member =>
+            member.HouseholdId == householdId && member.UserId == targetId
+            && member.Status == MembershipStatus.Active && !member.User.IsRegistrationPending,
+            cancellationToken))
+            return HouseholdRoleChangeStatus.NotFound;
+
+        await using var transaction = await _database.Database.BeginTransactionAsync(
+            System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+
+        // Match invitation acceptance: acquire both account locks in database
+        // UUID order before the shared household/membership locks.
+        var accounts = await _database.Users.FromSqlInterpolated(
+            $"""
+            SELECT u.* FROM "AspNetUsers" AS u
+            WHERE u."Id" = {actorId} OR u."Id" = {targetId}
+            ORDER BY u."Id"
+            FOR UPDATE OF u
+            """).AsNoTracking().ToListAsync(cancellationToken);
+        if (accounts.Count != 2 || accounts.Any(account => account.IsRegistrationPending))
+            return HouseholdRoleChangeStatus.NotFound;
+
+        // Authorize against the locked rows themselves, not an unlocked
+        // follow-up read or the role sent by the browser.
+        var memberships = await _database.HouseholdMemberships.FromSqlInterpolated(
+            $"""
+            SELECT m.* FROM household_memberships AS m
+            INNER JOIN households AS h ON h.id = m.household_id
+            WHERE m.household_id = {householdId}
+                AND (m.user_id = {actorId} OR m.user_id = {targetId})
+                AND m.status = 'Active' AND h.deleted_at_utc IS NULL
+            ORDER BY m.user_id
+            FOR UPDATE OF h, m
+            """).AsTracking().ToListAsync(cancellationToken);
+
+        var actor = memberships.SingleOrDefault(member => member.UserId == actorId);
+        if (actor is null)
+            return HouseholdRoleChangeStatus.NotFound;
+        if (actor.Role != HouseholdRole.Owner)
+            return HouseholdRoleChangeStatus.Forbidden;
+
+        var target = memberships.SingleOrDefault(member => member.UserId == targetId);
+        if (target is null)
+            return HouseholdRoleChangeStatus.NotFound;
+        if (target.Role == HouseholdRole.Owner)
+            return HouseholdRoleChangeStatus.Forbidden;
+        if (target.Role != expectedRole)
+            return HouseholdRoleChangeStatus.Conflict;
+
+        // Only the membership role changes; no Owner row can be modified here.
+        target.Role = newRole;
+        await _database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return HouseholdRoleChangeStatus.Success;
+    }
+
     public async Task<IReadOnlyList<HouseholdMemberSummary>?> ListMembersAsync(
         Guid userId,
         Guid householdId,
@@ -522,4 +597,13 @@ public enum HouseholdRestoreStatus
     Forbidden,
     Expired,
     DuplicateName
+}
+
+public enum HouseholdRoleChangeStatus
+{
+    Success,
+    NotFound,
+    Forbidden,
+    InvalidInput,
+    Conflict
 }

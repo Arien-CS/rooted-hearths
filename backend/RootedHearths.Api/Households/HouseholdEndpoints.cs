@@ -70,6 +70,47 @@ public static class HouseholdEndpoints
             return members is null ? Results.NotFound() : Results.Ok(members);
         });
 
+        // Promote/demote a non-owner member. Ownership is deliberately excluded.
+        households.MapPatch("/{id:guid}/members/{targetId:guid}/role", async (
+            Guid id,
+            Guid targetId,
+            ChangeMemberRoleRequest request,
+            HttpContext context,
+            IAntiforgery antiforgery,
+            HouseholdService service,
+            CancellationToken cancellationToken) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            if (!TryGetUserId(context, out var userId))
+                return Results.Unauthorized();
+
+            try
+            {
+                await antiforgery.ValidateRequestAsync(context);
+            }
+            catch (AntiforgeryValidationException)
+            {
+                return Results.BadRequest("Invalid security token.");
+            }
+
+            var expected = ParseManageableRole(request.ExpectedRole);
+            var role = ParseManageableRole(request.Role);
+            if (expected is null || role is null || expected == role)
+                return Results.BadRequest("Invalid role change.");
+
+            var result = await service.ChangeMemberRoleAsync(
+                userId, id, targetId, expected.Value, role.Value, cancellationToken);
+            return result switch
+            {
+                HouseholdRoleChangeStatus.Success => Results.NoContent(),
+                HouseholdRoleChangeStatus.NotFound => Results.NotFound(),
+                HouseholdRoleChangeStatus.Forbidden => Results.StatusCode(StatusCodes.Status403Forbidden),
+                HouseholdRoleChangeStatus.InvalidInput => Results.BadRequest("Invalid role change."),
+                HouseholdRoleChangeStatus.Conflict => Results.Conflict("Membership role changed. Refresh and try again."),
+                _ => Results.StatusCode(StatusCodes.Status500InternalServerError)
+            };
+        });
+
         // Create a household.
         households.MapPost("", async (
             CreateHouseholdRequest request,
@@ -318,6 +359,15 @@ public static class HouseholdEndpoints
             out userId)
             && userId != Guid.Empty;
     }
+
+    private static HouseholdRole? ParseManageableRole(string? value) => value switch
+    {
+        "Member" => HouseholdRole.Member,
+        "Administrator" => HouseholdRole.Administrator,
+        _ => null
+    };
+
+    public record ChangeMemberRoleRequest(string? ExpectedRole, string? Role);
 
     public record CreateHouseholdRequest(string? Name);
 

@@ -2,12 +2,17 @@
   <div class="members-heading">
     <h4>Household members</h4>
     @if (!denied()) {
-      <button type="button" class="refresh-members" [disabled]="loading() || disabled()" (click)="load()">
+      <button type="button" class="refresh-members" [disabled]="loading() || changing() || disabled()" (click)="load()">
         Refresh
       </button>
     }
   </div>
-  @if (loading()) {
+  @if (notice()) {
+    <p role="status">{{ notice() }}</p>
+  }
+  @if (changing()) {
+    <p role="status">Updating role…</p>
+  } @else if (loading()) {
     <p role="status">Loading members…</p>
   } @else if (error()) {
     <p class="field-error" role="alert">{{ error() }}</p>
@@ -23,10 +28,28 @@
             <p>Joined {{ member.joinedAtUtc | date:'mediumDate' }}</p>
           </div>
           <span class="member-role">{{ member.role }}</span>
+          @if (canChange(member)) {
+            <button type="button" class="change-member-role" [disabled]="disabled() || !!pendingChange()"
+              (click)="beginChange(member)">
+              {{ member.role === 'Member' ? 'Promote to administrator' : 'Demote to member' }}
+            </button>
+          }
         </li>
       } @empty {
         <li>No active members found.</li>
       }
     </ul>
+    @if (pendingChange(); as change) {
+      <div class="role-confirmation">
+        <p>Change <strong>{{ change.name }}</strong> from {{ change.expectedRole }} to {{ change.role }}?</p>
+        <p>{{ change.role === 'Administrator'
+          ? 'Administrators can rename the household and manage invitations.'
+          : 'This member will lose administrator permissions.' }}</p>
+        <div class="role-actions">
+          <button type="button" class="cancel-role-change" [disabled]="disabled()" (click)="cancelChange()">Cancel</button>
+          <button type="button" class="confirm-role-change" [disabled]="disabled()" (click)="confirmChange()">Confirm role change</button>
+        </div>
+      </div>
+    }
   }
 </section>

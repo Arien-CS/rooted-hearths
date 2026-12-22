@@ -10,6 +10,7 @@ The authenticated dashboard shows the active household and links to the househol
 | View active member directory | Yes | Yes | Yes |
 | Rename | Yes | Yes | No |
 | Manage invitations | Yes | Yes | No |
+| Promote or demote another non-owner | Yes | No | No |
 | Soft-delete | Yes | No | No |
 | List recoverable deleted households | Yes | No | No |
 | Restore | Yes | No | No |
@@ -31,6 +32,7 @@ All endpoints below are under `/api/households`. Authenticated responses use no-
 | GET / | Active households for the caller |
 | GET /{id} | Active household detail |
 | GET /{id}/members | Active household member directory for an active member |
+| PATCH /{id}/members/{userId}/role | Owner promotes/demotes an active non-owner using expectedRole and role |
 | POST / | Create a household using a name |
 | PATCH /{id} | Rename a household using a name |
 | POST /{id}/delete | Soft-delete using confirmationName |
@@ -43,4 +45,12 @@ Owners and administrators can manage invitations for the selected household; the
 
 Every active member may view the directory of their selected active household. The backend authorizes the caller and fetches active, non-pending members in one database query. Anonymous requests return 401; missing, deleted or inaccessible households return 404. The response contains only user identifiers, display names, household roles, join timestamps and a caller indicator, never private email addresses, phone numbers, account credentials or verification state.
 
-The directory is read-only, loads explicitly on expansion and can be refreshed. Switching households or closing the panel destroys the component and discards its state. Revoked access is enforced on the next request; real-time revocation notification is not implemented yet. Role changes, removal, ownership protection and leaving a household are separate future mutations.
+The directory loads explicitly on expansion and can be refreshed. Switching households or closing the panel destroys the component and discards its state. Revoked access is enforced on the next request; real-time revocation notification is not implemented yet. Member removal, leaving a household and ownership transfer remain separate future mutations.
+
+## Non-owner role management
+
+Only an active Owner can change another active, non-pending member between Member and Administrator. Neither requested nor expected role may be Owner. The operation rejects self-changes and changes to any existing Owner, preserving every owner membership. Unknown roles, numeric enum values and unchanged role requests return 400; forbidden operations return 403; missing, deleted or inaccessible memberships return 404. A stale expected role returns 409. Successful changes return 204 and affect subsequent authorization checks even in an existing session.
+
+Every mutation validates CSRF and derives the actor from the authenticated principal. A preliminary access check avoids locking unrelated accounts; authorization and target state are rechecked under database locks. Both account rows are locked in database UUID order before the household and membership rows, consistent with invitation acceptance. The role alone changes in a transaction. The expected-role guard prevents simultaneous submissions from the same snapshot from silently overwriting one another; it is not a full version counter.
+
+The interface requires explicit confirmation, disables household switching during writes, and reloads the directory after success. Failed or ambiguous mutations clear stale display state and require refresh. The parent household selection is not a permission grant. Dedicated durable audit logging for member mutations and real-time permission-change notifications remain planned.
