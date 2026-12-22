@@ -566,6 +566,73 @@ public class HouseholdService
         return HouseholdMemberRemovalStatus.Success;
     }
 
+    public async Task<HouseholdDepartureStatus> LeaveAsync(
+        Guid userId, Guid householdId, HouseholdRole expectedRole,
+        CancellationToken cancellationToken = default)
+    {
+        if (userId == Guid.Empty || householdId == Guid.Empty
+            || expectedRole is not (HouseholdRole.Member or HouseholdRole.Administrator or HouseholdRole.Owner))
+            return HouseholdDepartureStatus.InvalidInput;
+
+        // Avoid locking household rows for callers without an active membership.
+        if (await GetAsync(userId, householdId, cancellationToken) is null)
+            return HouseholdDepartureStatus.NotFound;
+
+        await using var transaction = await _database.Database.BeginTransactionAsync(
+            System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+
+        // Follow the account -> household/membership lock order used by removals
+        // and role changes. Two departing owners must serialize on the household.
+        var accounts = await _database.Users.FromSqlInterpolated(
+            $"""
+            SELECT u.* FROM "AspNetUsers" AS u
+            WHERE u."Id" = {userId}
+            FOR UPDATE OF u
+            """).AsNoTracking().ToListAsync(cancellationToken);
+        var account = accounts.SingleOrDefault();
+        if (account is null || account.IsRegistrationPending)
+            return HouseholdDepartureStatus.NotFound;
+
+        var memberships = await _database.HouseholdMemberships.FromSqlInterpolated(
+            $"""
+            SELECT m.* FROM household_memberships AS m
+            INNER JOIN households AS h ON h.id = m.household_id
+            WHERE m.household_id = {householdId} AND m.user_id = {userId}
+                AND m.status = 'Active' AND h.deleted_at_utc IS NULL
+            FOR UPDATE OF h, m
+            """).AsTracking().ToListAsync(cancellationToken);
+
+        var membership = memberships.SingleOrDefault();
+        if (membership is null)
+            return HouseholdDepartureStatus.NotFound;
+        if (membership.Role != expectedRole)
+            return HouseholdDepartureStatus.Conflict;
+
+        // This is a fresh statement AFTER acquiring the household lock.
+        // A second concurrent owner departure must see the first committed
+        // revocation. Inactive, revoked and pending owners cannot satisfy it.
+        if (membership.Role == HouseholdRole.Owner
+            && !await _database.HouseholdMemberships.AnyAsync(other =>
+                other.HouseholdId == householdId && other.UserId != userId
+                && other.Status == MembershipStatus.Active
+                && other.Role == HouseholdRole.Owner && !other.User.IsRegistrationPending,
+                cancellationToken))
+            return HouseholdDepartureStatus.LastOwner;
+
+        membership.Status = MembershipStatus.Revoked;
+        _database.HouseholdMemberRemovalEvents.Add(new HouseholdMemberRemovalEvent
+        {
+            HouseholdId = householdId,
+            ActorUserId = userId,
+            TargetUserId = userId,
+            PreviousRole = membership.Role,
+            OccurredAtUtc = DateTimeOffset.UtcNow
+        });
+        await _database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return HouseholdDepartureStatus.Success;
+    }
+
     public async Task<IReadOnlyList<HouseholdMemberSummary>?> ListMembersAsync(
         Guid userId,
         Guid householdId,
@@ -692,4 +759,13 @@ public enum HouseholdMemberRemovalStatus
     Forbidden,
     InvalidInput,
     Conflict
+}
+
+public enum HouseholdDepartureStatus
+{
+    Success,
+    NotFound,
+    InvalidInput,
+    Conflict,
+    LastOwner
 }

@@ -151,6 +151,47 @@ public static class HouseholdEndpoints
             };
         });
 
+        // Voluntary departure always acts on the authenticated caller.
+        households.MapPost("/{id:guid}/leave", async (
+            Guid id,
+            LeaveHouseholdRequest request,
+            HttpContext context,
+            IAntiforgery antiforgery,
+            HouseholdService service,
+            CancellationToken cancellationToken) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            if (!TryGetUserId(context, out var userId))
+                return Results.Unauthorized();
+
+            try
+            {
+                await antiforgery.ValidateRequestAsync(context);
+            }
+            catch (AntiforgeryValidationException)
+            {
+                return Results.BadRequest("Invalid security token.");
+            }
+
+            var expected = request.ExpectedRole == "Owner"
+                ? HouseholdRole.Owner : ParseManageableRole(request.ExpectedRole);
+            if (expected is null)
+                return Results.BadRequest("Invalid membership role.");
+
+            var result = await service.LeaveAsync(userId, id, expected.Value, cancellationToken);
+            return result switch
+            {
+                HouseholdDepartureStatus.Success => Results.NoContent(),
+                HouseholdDepartureStatus.NotFound => Results.NotFound(),
+                HouseholdDepartureStatus.InvalidInput => Results.BadRequest("Invalid household departure."),
+                HouseholdDepartureStatus.Conflict => Results.Conflict("Membership role changed. Refresh and try again."),
+                HouseholdDepartureStatus.LastOwner => Results.Json(
+                    new { Message = "The last active owner cannot leave the household." },
+                    statusCode: StatusCodes.Status403Forbidden),
+                _ => Results.StatusCode(StatusCodes.Status500InternalServerError)
+            };
+        });
+
         // Create a household.
         households.MapPost("", async (
             CreateHouseholdRequest request,
@@ -406,6 +447,8 @@ public static class HouseholdEndpoints
         "Administrator" => HouseholdRole.Administrator,
         _ => null
     };
+
+    public record LeaveHouseholdRequest(string? ExpectedRole);
 
     public record RemoveMemberRequest(string? ExpectedRole);
 

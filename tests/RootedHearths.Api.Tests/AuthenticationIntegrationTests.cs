@@ -889,6 +889,155 @@ public class AuthenticationIntegrationTests
     }
 
     [Fact]
+    public async Task HouseholdMembers_DeparturePreservesAccountsAndLastActiveOwner()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        WebApplicationFactoryClientOptions options = new()
+        {
+            AllowAutoRedirect = false, HandleCookies = true
+        };
+        using var ownerClient = factory.CreateClient(options);
+        using var secondOwnerClient = factory.CreateClient(options);
+        using var adminClient = factory.CreateClient(options);
+        using var memberClient = factory.CreateClient(options);
+        using var anonymous = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false, HandleCookies = false
+        });
+        var ownerEmail = await CreateTestUserAsync(factory);
+        var secondOwnerEmail = await CreateTestUserAsync(factory);
+        var adminEmail = await CreateTestUserAsync(factory);
+        var memberEmail = await CreateTestUserAsync(factory);
+
+        try
+        {
+            var ownerToken = await LoginForInvitationAsync(ownerClient, ownerEmail);
+            var secondOwnerToken = await LoginForInvitationAsync(secondOwnerClient, secondOwnerEmail);
+            var adminToken = await LoginForInvitationAsync(adminClient, adminEmail);
+            var memberToken = await LoginForInvitationAsync(memberClient, memberEmail);
+            var household = await CreateInvitationTestHouseholdAsync(ownerClient, ownerToken,
+                "Voluntary Departure Test");
+            var otherHousehold = await CreateInvitationTestHouseholdAsync(memberClient, memberToken,
+                "Preserved Household");
+            var path = $"/api/households/{household.Id}";
+
+            async Task<HttpStatusCode> LeaveAsync(HttpClient client, string? csrf, string expected)
+            {
+                using var response = await SendApiRequestAsync(client, HttpMethod.Post,
+                    $"{path}/leave", csrf, new { ExpectedRole = expected });
+                return response.StatusCode;
+            }
+
+            Assert.Equal(HttpStatusCode.Unauthorized, await LeaveAsync(anonymous, null, "Member"));
+            Assert.Equal(HttpStatusCode.NotFound, await LeaveAsync(memberClient, memberToken, "Member"));
+            Assert.Equal(HttpStatusCode.BadRequest, await LeaveAsync(ownerClient, null, "Owner"));
+            Assert.Equal(HttpStatusCode.BadRequest, await LeaveAsync(ownerClient, ownerToken, "0"));
+            Assert.Equal(HttpStatusCode.Conflict, await LeaveAsync(ownerClient, ownerToken, "Member"));
+            Assert.Equal(HttpStatusCode.Forbidden, await LeaveAsync(ownerClient, ownerToken, "Owner"));
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var owner = await database.Users.SingleAsync(user => user.Email == ownerEmail);
+            var secondOwner = await database.Users.SingleAsync(user => user.Email == secondOwnerEmail);
+            var admin = await database.Users.SingleAsync(user => user.Email == adminEmail);
+            var member = await database.Users.SingleAsync(user => user.Email == memberEmail);
+            var secondOwnerMembership = new HouseholdMembership
+            {
+                HouseholdId = household.Id, UserId = secondOwner.Id,
+                Role = HouseholdRole.Owner, Status = MembershipStatus.Inactive
+            };
+            database.HouseholdMemberships.AddRange(secondOwnerMembership,
+                new HouseholdMembership
+                {
+                    HouseholdId = household.Id, UserId = admin.Id,
+                    Role = HouseholdRole.Administrator, Status = MembershipStatus.Active
+                },
+                new HouseholdMembership
+                {
+                    HouseholdId = household.Id, UserId = member.Id,
+                    Role = HouseholdRole.Member, Status = MembershipStatus.Active
+                });
+            await database.SaveChangesAsync();
+
+            Assert.Equal(HttpStatusCode.Forbidden, await LeaveAsync(ownerClient, ownerToken, "Owner"));
+            secondOwnerMembership.Status = MembershipStatus.Revoked;
+            await database.SaveChangesAsync();
+            Assert.Equal(HttpStatusCode.Forbidden, await LeaveAsync(ownerClient, ownerToken, "Owner"));
+            Assert.False(await database.HouseholdMemberRemovalEvents.AnyAsync(item =>
+                item.HouseholdId == household.Id));
+
+            // Members and administrators may leave, even while the household
+            // has only one active owner. A duplicate request cannot audit twice.
+            Assert.Equal(HttpStatusCode.NoContent, await LeaveAsync(memberClient, memberToken, "Member"));
+            Assert.Equal(HttpStatusCode.NotFound, await LeaveAsync(memberClient, memberToken, "Member"));
+            Assert.Equal(HttpStatusCode.NoContent, await LeaveAsync(adminClient, adminToken, "Administrator"));
+            using var deniedDirectory = await memberClient.GetAsync($"{path}/members");
+            Assert.Equal(HttpStatusCode.NotFound, deniedDirectory.StatusCode);
+            using var deniedAdmin = await SendApiRequestAsync(adminClient, HttpMethod.Patch,
+                path, adminToken, new { Name = "Denied rename" });
+            Assert.Equal(HttpStatusCode.NotFound, deniedAdmin.StatusCode);
+            using var preserved = await memberClient.GetAsync($"/api/households/{otherHousehold.Id}");
+            Assert.Equal(HttpStatusCode.OK, preserved.StatusCode);
+            var list = await memberClient.GetFromJsonAsync<HouseholdSummary[]>("/api/households");
+            Assert.NotNull(list);
+            Assert.Equal(otherHousehold.Id, Assert.Single(list!).Id);
+
+            // Explicit fixture setup creates a second owner. Production owner
+            // transfer/reinstatement is not part of this endpoint.
+            secondOwnerMembership.Status = MembershipStatus.Active;
+            await database.SaveChangesAsync();
+            var outcomes = await Task.WhenAll(
+                LeaveAsync(ownerClient, ownerToken, "Owner"),
+                LeaveAsync(secondOwnerClient, secondOwnerToken, "Owner"));
+            Assert.Contains(HttpStatusCode.NoContent, outcomes);
+            Assert.Contains(HttpStatusCode.Forbidden, outcomes);
+
+            var memberships = await database.HouseholdMemberships.AsNoTracking()
+                .Where(item => item.HouseholdId == household.Id).ToListAsync();
+            var remainingOwner = Assert.Single(memberships,
+                item => item.Role == HouseholdRole.Owner && item.Status == MembershipStatus.Active);
+            Assert.Equal(3, memberships.Count(item => item.Status == MembershipStatus.Revoked));
+            var events = await database.HouseholdMemberRemovalEvents.AsNoTracking()
+                .Where(item => item.HouseholdId == household.Id).ToListAsync();
+            Assert.Equal(3, events.Count);
+            Assert.All(events, item => Assert.Equal(item.ActorUserId, item.TargetUserId));
+            Assert.Equal(HouseholdRole.Member,
+                Assert.Single(events, item => item.TargetUserId == member.Id).PreviousRole);
+            Assert.Equal(HouseholdRole.Administrator,
+                Assert.Single(events, item => item.TargetUserId == admin.Id).PreviousRole);
+            var ownerEvent = Assert.Single(events, item => item.PreviousRole == HouseholdRole.Owner);
+            Assert.NotEqual(remainingOwner.UserId, ownerEvent.TargetUserId);
+            Assert.True(ownerEvent.TargetUserId == owner.Id || ownerEvent.TargetUserId == secondOwner.Id);
+            Assert.Equal(4, await database.Users.CountAsync(item =>
+                item.Id == owner.Id || item.Id == secondOwner.Id || item.Id == member.Id || item.Id == admin.Id));
+
+            var remainingClient = remainingOwner.UserId == owner.Id ? ownerClient : secondOwnerClient;
+            var remainingToken = remainingOwner.UserId == owner.Id ? ownerToken : secondOwnerToken;
+            var departedClient = remainingOwner.UserId == owner.Id ? secondOwnerClient : ownerClient;
+            using var deniedOwner = await departedClient.GetAsync(path);
+            Assert.Equal(HttpStatusCode.NotFound, deniedOwner.StatusCode);
+            using var deletion = await SendApiRequestAsync(remainingClient, HttpMethod.Post,
+                $"{path}/delete", remainingToken, new { ConfirmationName = household.Name });
+            Assert.Equal(HttpStatusCode.NoContent, deletion.StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, await LeaveAsync(remainingClient, remainingToken, "Owner"));
+            Assert.Equal(3, await database.HouseholdMemberRemovalEvents.CountAsync(item =>
+                item.HouseholdId == household.Id));
+        }
+        finally
+        {
+            // Cleanup includes revoked owners, so either race outcome is safe.
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestHouseholdsAsync(factory, memberEmail);
+            await DeleteTestHouseholdsAsync(factory, secondOwnerEmail);
+            await DeleteTestUserAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, secondOwnerEmail);
+            await DeleteTestUserAsync(factory, adminEmail);
+            await DeleteTestUserAsync(factory, memberEmail);
+        }
+    }
+
+    [Fact]
     public async Task Households_PreventDuplicateNamesPerUser()
     {
         using var baseFactory =

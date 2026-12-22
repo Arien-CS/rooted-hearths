@@ -13,7 +13,8 @@ The authenticated dashboard shows the active household and links to the househol
 | Promote or demote another non-owner | Yes | No | No |
 | Remove another Member | Yes | Yes | No |
 | Remove another Administrator | Yes | No | No |
-| Remove an Owner or self | No | No | No |
+| Remove an Owner or self via removal endpoint | No | No | No |
+| Voluntarily leave | Only if another active owner remains | Yes | Yes |
 | Soft-delete | Yes | No | No |
 | List recoverable deleted households | Yes | No | No |
 | Restore | Yes | No | No |
@@ -37,6 +38,7 @@ All endpoints below are under `/api/households`. Authenticated responses use no-
 | GET /{id}/members | Active household member directory for an active member |
 | PATCH /{id}/members/{userId}/role | Owner promotes/demotes an active non-owner using expectedRole and role |
 | POST /{id}/members/{userId}/remove | Revoke another non-owner membership using expectedRole |
+| POST /{id}/leave | Revoke the caller’s own membership using expectedRole |
 | POST / | Create a household using a name |
 | PATCH /{id} | Rename a household using a name |
 | POST /{id}/delete | Soft-delete using confirmationName |
@@ -49,7 +51,7 @@ Owners and administrators can manage invitations for the selected household; the
 
 Every active member may view the directory of their selected active household. The backend authorizes the caller and fetches active, non-pending members in one database query. Anonymous requests return 401; missing, deleted or inaccessible households return 404. The response contains only user identifiers, display names, household roles, join timestamps and a caller indicator, never private email addresses, phone numbers, account credentials or verification state.
 
-The directory loads explicitly on expansion and can be refreshed. Switching households or closing the panel destroys the component and discards its state. Revoked access is enforced on the next request; real-time revocation notification is not implemented yet. Member removal is available in the member directory; leaving, reinstatement and ownership transfer remain separate future mutations.
+The directory loads explicitly on expansion and can be refreshed. Switching households or closing the panel destroys the component and discards its state. Revoked access is enforced on the next request; real-time revocation notification is not implemented yet. Member removal is available in the member directory; voluntary departure is available via the backend; reinstatement and ownership transfer remain separate future mutations.
 
 ## Non-owner role management
 
@@ -87,3 +89,28 @@ from the server. Ambiguous failure discards stale rows; a successful removal
 followed by a failed refresh reports both outcomes. Client-side visibility
 never replaces backend authorization. No real-time notification, audit viewer
 or permanent retention policy is implemented.
+
+## Voluntary departure
+
+An authenticated active member can submit POST /{id}/leave with expectedRole
+(Member, Administrator or Owner). The endpoint never accepts a target user ID:
+the actor is derived from the authenticated session. CSRF validation is
+required. Missing, deleted, inactive and revoked memberships return 404,
+malformed expected roles return 400 and stale roles return 409. A sole active
+Owner receives 403. Success returns 204.
+
+Account and household/membership locks follow the existing order. A fresh
+database query after acquiring the household lock checks for a different active,
+non-pending owner. Simultaneous departures cannot leave a household ownerless.
+Future ownership mutations must use the same household lock before checking or
+changing ownership.
+
+The membership status becomes Revoked, and a removal audit event is inserted
+in the same transaction. Equal actor and target identifiers identify voluntary
+departure, while distinct identifiers identify manager-initiated removal.
+The existing audit constraint is extended to allow the Owner role only for
+self-departure. Existing audit data is preserved. Prior role, account, historical
+data and other household memberships are unchanged. Old invitations cannot
+reactivate revoked memberships and invitations issued by departing managers
+fail current issuer authorization. No UI departure control is added yet;
+reinstatement, ownership transfer and real-time revocation remain future work.

@@ -1,7 +1,7 @@
 namespace RootedHearths.Api.Households;
 
-// Durable record of successful membership removals. Contact details and
-// credentials are deliberately excluded.
+// Durable record of successful removals and voluntary departures. Equal actor
+// and target IDs identify a departure. Contact details and credentials are excluded.
 public sealed class HouseholdMemberRemovalEvent
 {
     public Guid Id { get; set; } = Guid.NewGuid();

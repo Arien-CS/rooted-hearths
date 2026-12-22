@@ -354,10 +354,13 @@ public class RootedHearthsDbContext
         {
             entity.ToTable("household_member_removal_events", table =>
             {
+                // Equal actor and target identify a voluntary departure.
+                // Owners may only appear in audit rows for self-departure.
                 table.HasCheckConstraint("ck_member_removal_role",
-                    "previous_role IN ('Member', 'Administrator')");
-                table.HasCheckConstraint("ck_member_removal_not_self",
-                    "actor_user_id <> target_user_id");
+                    """
+                    previous_role IN ('Member', 'Administrator')
+                    OR (previous_role = 'Owner' AND actor_user_id = target_user_id)
+                    """);
             });
             entity.HasKey(item => item.Id);
             entity.Property(item => item.Id).HasColumnName("id");

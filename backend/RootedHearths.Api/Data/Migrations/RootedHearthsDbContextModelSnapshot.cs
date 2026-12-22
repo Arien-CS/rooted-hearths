@@ -310,9 +310,7 @@ namespace RootedHearths.Api.Data.Migrations
 
                     b.ToTable("household_member_removal_events", null, t =>
                         {
-                            t.HasCheckConstraint("ck_member_removal_not_self", "actor_user_id <> target_user_id");
-
-                            t.HasCheckConstraint("ck_member_removal_role", "previous_role IN ('Member', 'Administrator')");
+                            t.HasCheckConstraint("ck_member_removal_role", "previous_role IN ('Member', 'Administrator')\r\nOR (previous_role = 'Owner' AND actor_user_id = target_user_id)");
                         });
                 });
 
