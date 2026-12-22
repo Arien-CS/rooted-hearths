@@ -11,6 +11,9 @@ The authenticated dashboard shows the active household and links to the househol
 | Rename | Yes | Yes | No |
 | Manage invitations | Yes | Yes | No |
 | Promote or demote another non-owner | Yes | No | No |
+| Remove another Member | Yes | Yes | No |
+| Remove another Administrator | Yes | No | No |
+| Remove an Owner or self | No | No | No |
 | Soft-delete | Yes | No | No |
 | List recoverable deleted households | Yes | No | No |
 | Restore | Yes | No | No |
@@ -33,19 +36,20 @@ All endpoints below are under `/api/households`. Authenticated responses use no-
 | GET /{id} | Active household detail |
 | GET /{id}/members | Active household member directory for an active member |
 | PATCH /{id}/members/{userId}/role | Owner promotes/demotes an active non-owner using expectedRole and role |
+| POST /{id}/members/{userId}/remove | Revoke another non-owner membership using expectedRole |
 | POST / | Create a household using a name |
 | PATCH /{id} | Rename a household using a name |
 | POST /{id}/delete | Soft-delete using confirmationName |
 | GET /deleted | Recoverable deleted households owned by caller |
 | POST /{id}/restore | Restore a household within its recovery window |
 
-Owners and administrators can manage invitations for the selected household; the one-time code is not persisted in the browser. Recipient registration screens exist; production delivery, member mutations, broader audit logging and permanent retention cleanup remain planned. Do not expose real private household data until production security and recovery controls have been validated.
+Owners and administrators can manage invitations for the selected household; the one-time code is not persisted in the browser. Recipient registration screens exist; production delivery, remaining member lifecycle mutations, broader audit logging and permanent retention cleanup remain planned. Do not expose real private household data until production security and recovery controls have been validated.
 
 ## Member directory
 
 Every active member may view the directory of their selected active household. The backend authorizes the caller and fetches active, non-pending members in one database query. Anonymous requests return 401; missing, deleted or inaccessible households return 404. The response contains only user identifiers, display names, household roles, join timestamps and a caller indicator, never private email addresses, phone numbers, account credentials or verification state.
 
-The directory loads explicitly on expansion and can be refreshed. Switching households or closing the panel destroys the component and discards its state. Revoked access is enforced on the next request; real-time revocation notification is not implemented yet. Member removal, leaving a household and ownership transfer remain separate future mutations.
+The directory loads explicitly on expansion and can be refreshed. Switching households or closing the panel destroys the component and discards its state. Revoked access is enforced on the next request; real-time revocation notification is not implemented yet. Member removal is available through the backend; leaving, reinstatement and ownership transfer remain separate future mutations.
 
 ## Non-owner role management
 
@@ -53,4 +57,27 @@ Only an active Owner can change another active, non-pending member between Membe
 
 Every mutation validates CSRF and derives the actor from the authenticated principal. A preliminary access check avoids locking unrelated accounts; authorization and target state are rechecked under database locks. Both account rows are locked in database UUID order before the household and membership rows, consistent with invitation acceptance. The role alone changes in a transaction. The expected-role guard prevents simultaneous submissions from the same snapshot from silently overwriting one another; it is not a full version counter.
 
-The interface requires explicit confirmation, disables household switching during writes, and reloads the directory after success. Failed or ambiguous mutations clear stale display state and require refresh. The parent household selection is not a permission grant. Dedicated durable audit logging for member mutations and real-time permission-change notifications remain planned.
+The interface requires explicit confirmation, disables household switching during writes, and reloads the directory after success. Failed or ambiguous mutations clear stale display state and require refresh. The parent household selection is not a permission grant. Durable audit logging for role changes and real-time permission-change notifications remain planned.
+
+
+## Member removal
+
+Owners may remove active Members or Administrators. Administrators may remove
+active Members only. Neither role can remove an Owner or themselves. The
+server validates antiforgery, checks the acting user's membership, locks both
+account rows in UUID order and the active household/membership rows, and
+rechecks authorization before writing. ExpectedRole must be Member or
+Administrator and must still match the target role. Success returns 204;
+missing/inaccessible memberships return 404, forbidden actions 403, stale
+roles 409 and malformed requests 400.
+
+The transaction changes only the target membership status to Revoked and
+inserts a durable household_member_removal_events record (household, actor,
+target, prior role, UTC timestamp). Failed or concurrent duplicate removals
+do not add audit records. Account, join timestamp, role, other households and
+historical data remain intact. Subsequent authorized requests exclude the
+revoked household even with the existing login session. An invitation cannot
+reactivate the membership; a future explicit reinstatement workflow is needed.
+Existing invitations issued by the removed manager fail their current issuer
+authorization checks. No real-time notification, UI removal control, audit
+viewer or permanent retention policy is implemented in this backend increment.

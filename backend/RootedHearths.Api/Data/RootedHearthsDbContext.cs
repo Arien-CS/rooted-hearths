@@ -20,6 +20,9 @@ public class RootedHearthsDbContext
     public DbSet<HouseholdMembership> HouseholdMemberships
         => Set<HouseholdMembership>();
 
+    public DbSet<HouseholdMemberRemovalEvent> HouseholdMemberRemovalEvents
+        => Set<HouseholdMemberRemovalEvent>();
+
     public DbSet<HouseholdInvitation> HouseholdInvitations
         => Set<HouseholdInvitation>();
 
@@ -344,6 +347,31 @@ public class RootedHearthsDbContext
             entity.HasOne(membership => membership.User)
                 .WithMany()
                 .HasForeignKey(membership => membership.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<HouseholdMemberRemovalEvent>(entity =>
+        {
+            entity.ToTable("household_member_removal_events", table =>
+            {
+                table.HasCheckConstraint("ck_member_removal_role",
+                    "previous_role IN ('Member', 'Administrator')");
+                table.HasCheckConstraint("ck_member_removal_not_self",
+                    "actor_user_id <> target_user_id");
+            });
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Id).HasColumnName("id");
+            entity.Property(item => item.HouseholdId).HasColumnName("household_id");
+            entity.Property(item => item.ActorUserId).HasColumnName("actor_user_id");
+            entity.Property(item => item.TargetUserId).HasColumnName("target_user_id");
+            entity.Property(item => item.PreviousRole).HasColumnName("previous_role")
+                .HasConversion<string>().HasMaxLength(20);
+            entity.Property(item => item.OccurredAtUtc).HasColumnName("occurred_at_utc");
+            entity.HasIndex(item => new { item.HouseholdId, item.OccurredAtUtc });
+
+            // Account identifiers are audit metadata, not navigation properties.
+            // Future account erasure and permanent household deletion need a retention policy.
+            entity.HasOne<Household>().WithMany().HasForeignKey(item => item.HouseholdId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
 

@@ -111,6 +111,46 @@ public static class HouseholdEndpoints
             };
         });
 
+        // Revoke another user's membership without deleting their account.
+        households.MapPost("/{id:guid}/members/{targetId:guid}/remove", async (
+            Guid id,
+            Guid targetId,
+            RemoveMemberRequest request,
+            HttpContext context,
+            IAntiforgery antiforgery,
+            HouseholdService service,
+            CancellationToken cancellationToken) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            if (!TryGetUserId(context, out var userId))
+                return Results.Unauthorized();
+
+            try
+            {
+                await antiforgery.ValidateRequestAsync(context);
+            }
+            catch (AntiforgeryValidationException)
+            {
+                return Results.BadRequest("Invalid security token.");
+            }
+
+            var expected = ParseManageableRole(request.ExpectedRole);
+            if (expected is null)
+                return Results.BadRequest("Invalid membership role.");
+
+            var result = await service.RemoveMemberAsync(
+                userId, id, targetId, expected.Value, cancellationToken);
+            return result switch
+            {
+                HouseholdMemberRemovalStatus.Success => Results.NoContent(),
+                HouseholdMemberRemovalStatus.NotFound => Results.NotFound(),
+                HouseholdMemberRemovalStatus.Forbidden => Results.StatusCode(StatusCodes.Status403Forbidden),
+                HouseholdMemberRemovalStatus.InvalidInput => Results.BadRequest("Invalid membership removal."),
+                HouseholdMemberRemovalStatus.Conflict => Results.Conflict("Membership role changed. Refresh and try again."),
+                _ => Results.StatusCode(StatusCodes.Status500InternalServerError)
+            };
+        });
+
         // Create a household.
         households.MapPost("", async (
             CreateHouseholdRequest request,
@@ -366,6 +406,8 @@ public static class HouseholdEndpoints
         "Administrator" => HouseholdRole.Administrator,
         _ => null
     };
+
+    public record RemoveMemberRequest(string? ExpectedRole);
 
     public record ChangeMemberRoleRequest(string? ExpectedRole, string? Role);
 

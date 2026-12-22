@@ -275,6 +275,47 @@ namespace RootedHearths.Api.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("RootedHearths.Api.Households.HouseholdMemberRemovalEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("ActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("actor_user_id");
+
+                    b.Property<Guid>("HouseholdId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("household_id");
+
+                    b.Property<DateTimeOffset>("OccurredAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("occurred_at_utc");
+
+                    b.Property<string>("PreviousRole")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("previous_role");
+
+                    b.Property<Guid>("TargetUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("target_user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("HouseholdId", "OccurredAtUtc");
+
+                    b.ToTable("household_member_removal_events", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_member_removal_not_self", "actor_user_id <> target_user_id");
+
+                            t.HasCheckConstraint("ck_member_removal_role", "previous_role IN ('Member', 'Administrator')");
+                        });
+                });
+
             modelBuilder.Entity("RootedHearths.Api.Households.HouseholdMembership", b =>
                 {
                     b.Property<Guid>("HouseholdId")
@@ -702,6 +743,15 @@ namespace RootedHearths.Api.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Household");
+                });
+
+            modelBuilder.Entity("RootedHearths.Api.Households.HouseholdMemberRemovalEvent", b =>
+                {
+                    b.HasOne("RootedHearths.Api.Households.Household", null)
+                        .WithMany()
+                        .HasForeignKey("HouseholdId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("RootedHearths.Api.Households.HouseholdMembership", b =>

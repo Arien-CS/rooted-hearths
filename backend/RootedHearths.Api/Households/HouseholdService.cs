@@ -489,6 +489,83 @@ public class HouseholdService
         return HouseholdRoleChangeStatus.Success;
     }
 
+    public async Task<HouseholdMemberRemovalStatus> RemoveMemberAsync(
+        Guid actorId, Guid householdId, Guid targetId, HouseholdRole expectedRole,
+        CancellationToken cancellationToken = default)
+    {
+        if (actorId == Guid.Empty || householdId == Guid.Empty || targetId == Guid.Empty
+            || expectedRole is not (HouseholdRole.Member or HouseholdRole.Administrator))
+            return HouseholdMemberRemovalStatus.InvalidInput;
+
+        var access = await GetAsync(actorId, householdId, cancellationToken);
+        if (access is null)
+            return HouseholdMemberRemovalStatus.NotFound;
+        if (access.Role is not (nameof(HouseholdRole.Owner) or nameof(HouseholdRole.Administrator))
+            || actorId == targetId)
+            return HouseholdMemberRemovalStatus.Forbidden;
+
+        if (!await _database.HouseholdMemberships.AnyAsync(member =>
+            member.HouseholdId == householdId && member.UserId == targetId
+            && member.Status == MembershipStatus.Active && !member.User.IsRegistrationPending,
+            cancellationToken))
+            return HouseholdMemberRemovalStatus.NotFound;
+
+        await using var transaction = await _database.Database.BeginTransactionAsync(
+            System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+
+        // Same ordering as role changes and invitation acceptance.
+        var accounts = await _database.Users.FromSqlInterpolated(
+            $"""
+            SELECT u.* FROM "AspNetUsers" AS u
+            WHERE u."Id" = {actorId} OR u."Id" = {targetId}
+            ORDER BY u."Id"
+            FOR UPDATE OF u
+            """).AsNoTracking().ToListAsync(cancellationToken);
+        if (accounts.Count != 2 || accounts.Any(account => account.IsRegistrationPending))
+            return HouseholdMemberRemovalStatus.NotFound;
+
+        var memberships = await _database.HouseholdMemberships.FromSqlInterpolated(
+            $"""
+            SELECT m.* FROM household_memberships AS m
+            INNER JOIN households AS h ON h.id = m.household_id
+            WHERE m.household_id = {householdId}
+                AND (m.user_id = {actorId} OR m.user_id = {targetId})
+                AND m.status = 'Active' AND h.deleted_at_utc IS NULL
+            ORDER BY m.user_id
+            FOR UPDATE OF h, m
+            """).AsTracking().ToListAsync(cancellationToken);
+
+        var actor = memberships.SingleOrDefault(member => member.UserId == actorId);
+        if (actor is null)
+            return HouseholdMemberRemovalStatus.NotFound;
+        if (actor.Role is not (HouseholdRole.Owner or HouseholdRole.Administrator))
+            return HouseholdMemberRemovalStatus.Forbidden;
+
+        var target = memberships.SingleOrDefault(member => member.UserId == targetId);
+        if (target is null)
+            return HouseholdMemberRemovalStatus.NotFound;
+        if (target.Role is not (HouseholdRole.Member or HouseholdRole.Administrator)
+            || (actor.Role == HouseholdRole.Administrator && target.Role != HouseholdRole.Member))
+            return HouseholdMemberRemovalStatus.Forbidden;
+        if (target.Role != expectedRole)
+            return HouseholdMemberRemovalStatus.Conflict;
+
+        // Do not delete the account, role, joined timestamp or membership row.
+        // The existing active-membership checks deny access immediately after commit.
+        target.Status = MembershipStatus.Revoked;
+        _database.HouseholdMemberRemovalEvents.Add(new HouseholdMemberRemovalEvent
+        {
+            HouseholdId = householdId,
+            ActorUserId = actorId,
+            TargetUserId = targetId,
+            PreviousRole = target.Role,
+            OccurredAtUtc = DateTimeOffset.UtcNow
+        });
+        await _database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return HouseholdMemberRemovalStatus.Success;
+    }
+
     public async Task<IReadOnlyList<HouseholdMemberSummary>?> ListMembersAsync(
         Guid userId,
         Guid householdId,
@@ -600,6 +677,15 @@ public enum HouseholdRestoreStatus
 }
 
 public enum HouseholdRoleChangeStatus
+{
+    Success,
+    NotFound,
+    Forbidden,
+    InvalidInput,
+    Conflict
+}
+
+public enum HouseholdMemberRemovalStatus
 {
     Success,
     NotFound,
