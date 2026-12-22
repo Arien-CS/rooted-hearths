@@ -56,7 +56,7 @@ Before enabling verification:
 
 The backend-only `HouseholdInvitationService.AcceptAsync` requires the caller to supply the authenticated principal's user ID, not an ID from request data. It verifies that the account is active, password-backed and email-confirmed, and that every targeted contact matches a verified value. The exact invitation token is hashed for lookup. Both active account rows are locked in database UUID order before rechecking the issuer's active owner/administrator membership, active household and invitation. Expiration, revocation or prior acceptance prevent consumption.
 
-Acceptance consumes the invitation and creates an active Member membership in one transaction. The existing household-name duplicate check also applies to the recipient at acceptance. An existing membership of any state is left unchanged, including inactive or revoked memberships; reactivation or promotion must be a separate authorized management action. The household summary is returned only after successful acceptance. The service is exposed through the authenticated acceptance endpoint described below; a token-sharing URL is still not introduced.
+Acceptance consumes the invitation and creates an active Member membership in one transaction. The existing household-name duplicate check also applies to the recipient at acceptance. A standard invitation leaves every existing membership unchanged, including inactive or revoked memberships; reinstatement requires a separate explicit invitation. The household summary is returned only after successful acceptance. The service is exposed through the authenticated acceptance endpoint described below; a token-sharing URL is still not introduced.
 
 
 ## Invitation acceptance API
@@ -75,3 +75,29 @@ The panel loads invitations on opening, supports refresh and explicit revocation
 Share URLs use the application base address and the route `/invite#token=…`. The fragment is not sent with HTTP requests. The recipient page reads the fragment, replaces the current history entry without it, and retains the token only in component memory. A refresh or leaving the page requires reopening the original link or entering its code. Do not log, analyze, or persist invitation URLs; anyone with access to a shared message may see the link. Localhost links are only useful on the same machine. Use the reachable HTTPS application address for deployment.
 
 Existing users can sign in directly on the invitation page, switch accounts if needed, and explicitly accept. The server remains responsible for verified contact matching, expiration, membership authorization and single use. After acceptance, the selected household ID (not the invitation token) is saved using the existing per-user selection service. New-account enrollment UI and production email/SMS delivery remain separate work.
+
+## Reinstatement invitations
+
+GET /api/households/{id}/invitations/former-members returns eligible revoked
+membership identifiers, display names and previous roles only. POST
+/api/households/{id}/invitations/reinstate/{targetId} accepts the usual email
+and/or phone target and optional lifetime. Owners can invite any eligible
+former member; administrators can invite only former regular Members.
+The caller supplies a known verified contact, rather than learning the
+former member's private contact information from the directory.
+
+Creation verifies current management permission, the revoked membership,
+a removal audit event and a matching verified contact. The invitation
+references the latest unconsumed removal event. A reinstatement invitation
+is only for an existing account and cannot begin a new registration.
+The recipient uses the existing authenticated acceptance endpoint;
+the exact target account, removal event, current issuer permission, expiry,
+verified contacts and duplicate-name check must all pass. Acceptance restores
+the same membership as Member, preserving its original join timestamp.
+It consumes the invitation atomically and revokes competing invitations
+for that removal. A filtered unique index permits only one accepted
+invitation per removal event. Accepted reinstatement invitations record
+issuer, recipient, removal event and acceptance time as durable audit
+history. Older ordinary invitations and older reinstatement invitations
+cannot reverse a new revocation. The manager list and create APIs mark
+reinstatement invitations using isReinstatement. UI controls remain planned.

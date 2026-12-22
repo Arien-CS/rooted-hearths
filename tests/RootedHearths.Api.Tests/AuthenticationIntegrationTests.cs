@@ -481,12 +481,12 @@ public class AuthenticationIntegrationTests
             .Select(membership => membership.HouseholdId)
             .ToListAsync();
 
-        await database.HouseholdMemberRemovalEvents
-            .Where(item => householdIds.Contains(item.HouseholdId))
-            .ExecuteDeleteAsync();
-
         await database.HouseholdInvitations
             .Where(invitation => householdIds.Contains(invitation.HouseholdId))
+            .ExecuteDeleteAsync();
+
+        await database.HouseholdMemberRemovalEvents
+            .Where(item => householdIds.Contains(item.HouseholdId))
             .ExecuteDeleteAsync();
 
         await database.HouseholdMemberships
@@ -4691,6 +4691,138 @@ public class AuthenticationIntegrationTests
             await DeleteTestHouseholdsAsync(api, ownerEmail);
             await DeleteTestUserAsync(api, email);
             await DeleteTestUserAsync(api, ownerEmail);
+        }
+    }
+
+    [Fact]
+    public async Task Reinstatement_RequiresFreshTargetedConsentAndRestoresOnlyMember()
+    {
+        using var baseFactory = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(baseFactory);
+        using var ownerClient = factory.CreateClient();
+        using var recipientClient = factory.CreateClient();
+        using var adminClient = factory.CreateClient();
+        var ownerEmail = await CreateTestUserAsync(factory);
+        var recipientEmail = await CreateTestUserAsync(factory);
+        var adminEmail = await CreateTestUserAsync(factory);
+
+        try
+        {
+            var ownerCsrf = await LoginForInvitationAsync(ownerClient, ownerEmail);
+            var recipientCsrf = await LoginForInvitationAsync(recipientClient, recipientEmail);
+            var adminCsrf = await LoginForInvitationAsync(adminClient, adminEmail);
+            var household = await CreateInvitationTestHouseholdAsync(ownerClient, ownerCsrf,
+                "Reinstatement Test");
+            var path = $"/api/households/{household.Id}";
+            var invitations = $"{path}/invitations";
+            var original = await CreateInvitationAsync(ownerClient, ownerCsrf, invitations,
+                new { Email = recipientEmail });
+            var ordinary = await CreateInvitationAsync(ownerClient, ownerCsrf, invitations,
+                new { Email = recipientEmail });
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var database = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+            var recipient = await database.Users.SingleAsync(item => item.Email == recipientEmail);
+            var admin = await database.Users.SingleAsync(item => item.Email == adminEmail);
+            var recipientId = recipient.Id;
+            var reinstatePath = $"{invitations}/reinstate/{recipientId}";
+            Assert.Equal(InvitationAcceptanceStatus.Accepted,
+                (await AcceptTestInvitationAsync(factory, recipientId, original.Token)).Status);
+
+            database.HouseholdMemberships.Add(new HouseholdMembership
+            {
+                HouseholdId = household.Id, UserId = admin.Id,
+                Status = MembershipStatus.Active, Role = HouseholdRole.Administrator
+            });
+            await database.SaveChangesAsync();
+            var initial = await database.HouseholdMemberships.AsNoTracking().SingleAsync(item =>
+                item.HouseholdId == household.Id && item.UserId == recipientId);
+
+            using var promotion = await SendApiRequestAsync(ownerClient, HttpMethod.Patch,
+                $"{path}/members/{recipientId}/role", ownerCsrf,
+                new { ExpectedRole = "Member", Role = "Administrator" });
+            Assert.Equal(HttpStatusCode.NoContent, promotion.StatusCode);
+            using var removal = await SendApiRequestAsync(ownerClient, HttpMethod.Post,
+                $"{path}/members/{recipientId}/remove", ownerCsrf, new { ExpectedRole = "Administrator" });
+            Assert.Equal(HttpStatusCode.NoContent, removal.StatusCode);
+
+            using var deniedDirectory = await recipientClient.GetAsync($"{invitations}/former-members");
+            Assert.Equal(HttpStatusCode.NotFound, deniedDirectory.StatusCode);
+            var former = await ownerClient.GetFromJsonAsync<FormerHouseholdMemberSummary[]>(
+                $"{invitations}/former-members");
+            Assert.NotNull(former);
+            Assert.Equal(recipientId, Assert.Single(former!).UserId);
+            var adminFormer = await adminClient.GetFromJsonAsync<FormerHouseholdMemberSummary[]>(
+                $"{invitations}/former-members");
+            Assert.NotNull(adminFormer);
+            Assert.Empty(adminFormer!);
+            using var forbidden = await SendApiRequestAsync(adminClient, HttpMethod.Post,
+                reinstatePath, adminCsrf, new { Email = recipientEmail });
+            Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+            using var missingCsrf = await SendApiRequestAsync(ownerClient, HttpMethod.Post,
+                reinstatePath, body: new { Email = recipientEmail });
+            Assert.Equal(HttpStatusCode.BadRequest, missingCsrf.StatusCode);
+            using var mismatchedContact = await SendApiRequestAsync(ownerClient, HttpMethod.Post,
+                reinstatePath, ownerCsrf, new { Email = adminEmail });
+            Assert.Equal(HttpStatusCode.BadRequest, mismatchedContact.StatusCode);
+
+            Assert.Equal(InvitationAcceptanceStatus.MembershipExists,
+                (await AcceptTestInvitationAsync(factory, recipientId, ordinary.Token)).Status);
+            var first = await CreateInvitationAsync(ownerClient, ownerCsrf, reinstatePath,
+                new { Email = recipientEmail });
+            var second = await CreateInvitationAsync(ownerClient, ownerCsrf, reinstatePath,
+                new { Email = recipientEmail });
+            using var stillDenied = await recipientClient.GetAsync(path);
+            Assert.Equal(HttpStatusCode.NotFound, stillDenied.StatusCode);
+            Assert.Equal(InvitationAcceptanceStatus.Unavailable,
+                (await AcceptTestInvitationAsync(factory, admin.Id, first.Token)).Status);
+
+            // Distinct invitations for the same removal race; only one can restore access.
+            var attempts = await Task.WhenAll(
+                AcceptTestInvitationAsync(factory, recipientId, first.Token),
+                AcceptTestInvitationAsync(factory, recipientId, second.Token));
+            Assert.Single(attempts, item => item.Status == InvitationAcceptanceStatus.Accepted);
+            Assert.Single(attempts, item => item.Status == InvitationAcceptanceStatus.Unavailable);
+            var reinstated = await database.HouseholdMemberships.AsNoTracking().SingleAsync(item =>
+                item.HouseholdId == household.Id && item.UserId == recipientId);
+            Assert.Equal(initial.JoinedAtUtc, reinstated.JoinedAtUtc);
+            Assert.Equal(MembershipStatus.Active, reinstated.Status);
+            Assert.Equal(HouseholdRole.Member, reinstated.Role);
+            var audit = Assert.Single(await database.HouseholdMemberRemovalEvents.AsNoTracking()
+                .Where(item => item.HouseholdId == household.Id).ToListAsync());
+            var auditInvites = await database.HouseholdInvitations.AsNoTracking()
+                .Where(item => item.ReinstatementRemovalEventId == audit.Id).ToListAsync();
+            var accepted = Assert.Single(auditInvites, item => item.AcceptedAtUtc != null);
+            Assert.Equal<Guid?>(recipientId, accepted.AcceptedByUserId);
+            Assert.Single(auditInvites, item => item.RevokedAtUtc != null);
+            using var accessible = await recipientClient.GetAsync(path);
+            Assert.Equal(HttpStatusCode.OK, accessible.StatusCode);
+
+            // Leave again; both older reinstatement tokens and ordinary
+            // invitations must be unable to restore the new revocation.
+            using var departure = await SendApiRequestAsync(recipientClient, HttpMethod.Post,
+                $"{path}/leave", recipientCsrf, new { ExpectedRole = "Member" });
+            Assert.Equal(HttpStatusCode.NoContent, departure.StatusCode);
+            Assert.Equal(InvitationAcceptanceStatus.Unavailable,
+                (await AcceptTestInvitationAsync(factory, recipientId, first.Token)).Status);
+            Assert.Equal(InvitationAcceptanceStatus.Unavailable,
+                (await AcceptTestInvitationAsync(factory, recipientId, second.Token)).Status);
+            Assert.Equal(InvitationAcceptanceStatus.MembershipExists,
+                (await AcceptTestInvitationAsync(factory, recipientId, ordinary.Token)).Status);
+            var fresh = await CreateInvitationAsync(adminClient, adminCsrf, reinstatePath,
+                new { Email = recipientEmail });
+            Assert.Equal(InvitationAcceptanceStatus.Accepted,
+                (await AcceptTestInvitationAsync(factory, recipientId, fresh.Token)).Status);
+            Assert.Equal(2, await database.HouseholdInvitations.CountAsync(item =>
+                item.HouseholdId == household.Id && item.ReinstatementRemovalEventId != null
+                && item.AcceptedAtUtc != null));
+        }
+        finally
+        {
+            await DeleteTestHouseholdsAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, ownerEmail);
+            await DeleteTestUserAsync(factory, recipientEmail);
+            await DeleteTestUserAsync(factory, adminEmail);
         }
     }
 

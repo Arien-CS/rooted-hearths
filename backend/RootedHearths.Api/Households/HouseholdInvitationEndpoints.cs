@@ -66,6 +66,44 @@ public static class HouseholdInvitationEndpoints
                 : Failure(result.Status);
         });
 
+        invitations.MapGet("/former-members", async (
+            Guid id, HttpContext context, HouseholdInvitationService service,
+            CancellationToken cancellationToken) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            if (!TryGetUserId(context, out var userId))
+                return Results.Unauthorized();
+            var result = await service.ListFormerMembersAsync(userId, id, cancellationToken);
+            return result.Status == InvitationOperationStatus.Success
+                ? Results.Ok(result.Members) : Failure(result.Status);
+        });
+
+        invitations.MapPost("/reinstate/{targetId:guid}", async (
+            Guid id, Guid targetId, CreateInvitationRequest request,
+            HttpContext context, IAntiforgery antiforgery, HouseholdInvitationService service,
+            CancellationToken cancellationToken) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            if (!TryGetUserId(context, out var userId))
+                return Results.Unauthorized();
+            try
+            {
+                await antiforgery.ValidateRequestAsync(context);
+            }
+            catch (AntiforgeryValidationException)
+            {
+                return Results.BadRequest("Invalid security token.");
+            }
+
+            var result = await service.CreateReinstatementAsync(userId, id, targetId,
+                request.Email, request.PhoneNumber, request.LifetimeHours, cancellationToken);
+            if (result.Status == InvitationOperationStatus.InvalidInput)
+                return Results.BadRequest("Unable to create a reinstatement invitation for these details.");
+            return result.Status == InvitationOperationStatus.Success
+                ? Results.Json(result.Created, statusCode: StatusCodes.Status201Created)
+                : Failure(result.Status);
+        });
+
         invitations.MapPost("/{invitationId:guid}/revoke", async (
             Guid id,
             Guid invitationId,

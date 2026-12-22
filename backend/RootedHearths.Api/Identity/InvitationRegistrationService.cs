@@ -60,7 +60,8 @@ public sealed class InvitationRegistrationService(
         var now = clock.GetUtcNow();
         now = now.AddTicks(-(now.Ticks % 10));
 
-        if (invitation is null || invitation.TokenHash != digest || invitation.CreatedAtUtc > now
+        if (invitation is null || invitation.ReinstatementRemovalEventId is not null
+            || invitation.TokenHash != digest || invitation.CreatedAtUtc > now
             || invitation.ExpiresAtUtc <= now
             || invitation.AcceptedAtUtc is not null || invitation.RevokedAtUtc is not null
             || (invitation.NormalizedEmail is null && invitation.PhoneNumber is null)
@@ -317,7 +318,7 @@ public sealed class InvitationRegistrationService(
         var lockedInvitation = await LockInvitationAsync(candidate.InvitationId,
             candidate.HouseholdId, candidate.CreatedByUserId, cancellationToken);
 
-        if (lockedInvitation is null)
+        if (lockedInvitation is null || lockedInvitation.ReinstatementRemovalEventId is not null)
         {
             return null;
         }

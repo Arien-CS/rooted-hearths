@@ -46,7 +46,8 @@ public class HouseholdInvitationService(
                 invitation.ExpiresAtUtc,
                 invitation.AcceptedAtUtc != null ? "Accepted"
                     : invitation.RevokedAtUtc != null ? "Revoked"
-                    : invitation.ExpiresAtUtc <= now ? "Expired" : "Pending"))
+                    : invitation.ExpiresAtUtc <= now ? "Expired" : "Pending",
+                invitation.ReinstatementRemovalEventId != null))
             .ToListAsync(cancellationToken);
 
         await transaction.CommitAsync(cancellationToken);
@@ -102,6 +103,134 @@ public class HouseholdInvitationService(
 
         return (InvitationOperationStatus.Success,
             new InvitationCreatedResponse(Summarize(invitation, now), token));
+    }
+
+    public async Task<(InvitationOperationStatus Status, IReadOnlyList<FormerHouseholdMemberSummary>? Members)>
+        ListFormerMembersAsync(Guid userId, Guid householdId,
+            CancellationToken cancellationToken = default)
+    {
+        await using var transaction = await database.Database.BeginTransactionAsync(
+            System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+        var authorization = await LockManagerMembershipAsync(userId, householdId, cancellationToken);
+        if (authorization != InvitationOperationStatus.Success)
+            return (authorization, null);
+
+        var actorRole = await database.HouseholdMemberships.Where(item =>
+            item.HouseholdId == householdId && item.UserId == userId)
+            .Select(item => item.Role).SingleAsync(cancellationToken);
+
+        // Do not expose verified contact data; managers must supply a known
+        // contact when explicitly inviting a former member.
+        var members = await database.HouseholdMemberships.AsNoTracking()
+            .Where(item => item.HouseholdId == householdId
+                && item.Status == MembershipStatus.Revoked && !item.User.IsRegistrationPending
+                && (actorRole == HouseholdRole.Owner || item.Role == HouseholdRole.Member)
+                && database.HouseholdMemberRemovalEvents.Any(removal =>
+                    removal.HouseholdId == householdId && removal.TargetUserId == item.UserId
+                    && !database.HouseholdInvitations.Any(invitation =>
+                        invitation.ReinstatementRemovalEventId == removal.Id
+                        && invitation.AcceptedAtUtc != null)))
+            .OrderBy(item => item.User.DisplayName).ThenBy(item => item.UserId)
+            .Select(item => new { item.UserId, item.User.DisplayName, item.Role })
+            .ToListAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return (InvitationOperationStatus.Success, members.Select(item =>
+            new FormerHouseholdMemberSummary(item.UserId, item.DisplayName, item.Role.ToString())).ToList());
+    }
+
+    public async Task<(InvitationOperationStatus Status, InvitationCreatedResponse? Created)>
+        CreateReinstatementAsync(Guid userId, Guid householdId, Guid targetId,
+            string? email, string? phoneNumber, int? lifetimeHours,
+            CancellationToken cancellationToken = default)
+    {
+        var lifetime = lifetimeHours ?? DefaultLifetimeHours;
+        if (userId == Guid.Empty || targetId == Guid.Empty || householdId == Guid.Empty
+            || userId == targetId || lifetime is < 1 or > 168
+            || (email is null && phoneNumber is null)
+            || !ContactVerificationPolicy.TryNormalizeEmail(email, normalizer, out var normalizedEmail)
+            || !ContactVerificationPolicy.IsCanonicalPhone(phoneNumber))
+            return (InvitationOperationStatus.InvalidInput, null);
+
+        // Avoid locking unrelated accounts for an unauthorized caller.
+        var actor = await database.HouseholdMemberships.AsNoTracking().SingleOrDefaultAsync(item =>
+            item.HouseholdId == householdId && item.UserId == userId
+            && item.Status == MembershipStatus.Active && item.Household.DeletedAtUtc == null,
+            cancellationToken);
+        if (actor is null)
+            return (InvitationOperationStatus.NotFound, null);
+        if (actor.Role is not (HouseholdRole.Owner or HouseholdRole.Administrator))
+            return (InvitationOperationStatus.Forbidden, null);
+        if (!await database.HouseholdMemberships.AnyAsync(item => item.HouseholdId == householdId
+            && item.UserId == targetId && item.Status == MembershipStatus.Revoked, cancellationToken))
+            return (InvitationOperationStatus.NotFound, null);
+
+        await using var transaction = await database.Database.BeginTransactionAsync(
+            System.Data.IsolationLevel.ReadCommitted, cancellationToken);
+        var accounts = await database.Users.FromSqlInterpolated(
+            $"""
+            SELECT u.* FROM "AspNetUsers" AS u
+            WHERE u."Id" = {userId} OR u."Id" = {targetId}
+            ORDER BY u."Id"
+            FOR UPDATE OF u
+            """).AsNoTracking().ToListAsync(cancellationToken);
+        var target = accounts.SingleOrDefault(item => item.Id == targetId);
+        if (accounts.Count != 2 || accounts.Any(item => item.IsRegistrationPending)
+            || target is null || string.IsNullOrWhiteSpace(target.PasswordHash) || !target.EmailConfirmed)
+            return (InvitationOperationStatus.NotFound, null);
+
+        var authorization = await LockManagerMembershipAsync(userId, householdId, cancellationToken);
+        if (authorization != InvitationOperationStatus.Success)
+            return (authorization, null);
+
+        var currentActorRole = await database.HouseholdMemberships.Where(item =>
+            item.HouseholdId == householdId && item.UserId == userId)
+            .Select(item => item.Role).SingleAsync(cancellationToken);
+        var former = await database.HouseholdMemberships.AsNoTracking().SingleOrDefaultAsync(item =>
+            item.HouseholdId == householdId && item.UserId == targetId
+            && item.Status == MembershipStatus.Revoked, cancellationToken);
+        if (former is null)
+            return (InvitationOperationStatus.NotFound, null);
+        if (currentActorRole == HouseholdRole.Administrator && former.Role != HouseholdRole.Member)
+            return (InvitationOperationStatus.Forbidden, null);
+
+        var removalId = await FindUnconsumedRemovalAsync(householdId, targetId, cancellationToken);
+        if (removalId is null || !ContactVerificationPolicy.MatchesVerifiedRecipient(
+                target, normalizedEmail, phoneNumber, normalizer))
+            return (InvitationOperationStatus.InvalidInput, null);
+
+        var token = WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(TokenSizeBytes));
+        var now = DateTimeOffset.UtcNow;
+        now = now.AddTicks(-(now.Ticks % 10));
+        var invitation = new HouseholdInvitation
+        {
+            HouseholdId = householdId,
+            CreatedByUserId = userId,
+            ReinstatementRemovalEventId = removalId,
+            NormalizedEmail = normalizedEmail,
+            PhoneNumber = phoneNumber,
+            TokenHash = HashToken(token),
+            CreatedAtUtc = now,
+            ExpiresAtUtc = now.AddHours(lifetime)
+        };
+        database.HouseholdInvitations.Add(invitation);
+        await database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return (InvitationOperationStatus.Success,
+            new InvitationCreatedResponse(Summarize(invitation, now), token));
+    }
+
+    private async Task<Guid?> FindUnconsumedRemovalAsync(Guid householdId, Guid targetId,
+        CancellationToken cancellationToken)
+    {
+        var latest = await database.HouseholdMemberRemovalEvents.AsNoTracking()
+            .Where(item => item.HouseholdId == householdId && item.TargetUserId == targetId)
+            .OrderByDescending(item => item.OccurredAtUtc).ThenByDescending(item => item.Id)
+            .Select(item => (Guid?)item.Id).FirstOrDefaultAsync(cancellationToken);
+        if (latest is null || await database.HouseholdInvitations.AnyAsync(invitation =>
+            invitation.ReinstatementRemovalEventId == latest && invitation.AcceptedAtUtc != null,
+            cancellationToken))
+            return null;
+        return latest;
     }
 
     public async Task<InvitationOperationStatus> RevokeAsync(Guid userId,
@@ -236,13 +365,27 @@ public class HouseholdInvitationService(
             return new(InvitationAcceptanceStatus.Unavailable);
         }
 
-        // Even a revoked or inactive membership requires a separate explicit
-        // management workflow. An invitation cannot overwrite an existing role
-        // or silently reinstate access.
-        if (await database.HouseholdMemberships.AnyAsync(item =>
+        var existing = await database.HouseholdMemberships.SingleOrDefaultAsync(item =>
             item.HouseholdId == invitation.HouseholdId && item.UserId == recipientUserId,
-            cancellationToken))
+            cancellationToken);
+        if (invitation.ReinstatementRemovalEventId is Guid removalId)
         {
+            // Closed over the shared household lock: verify this exact removal
+            // belongs to the recipient and has not already been reversed.
+            if (existing is null || existing.Status != MembershipStatus.Revoked
+                || await FindUnconsumedRemovalAsync(invitation.HouseholdId, recipientUserId,
+                    cancellationToken) != removalId)
+                return new(InvitationAcceptanceStatus.Unavailable);
+
+            var issuerRole = await database.HouseholdMemberships.Where(item =>
+                item.HouseholdId == invitation.HouseholdId && item.UserId == issuer.Id)
+                .Select(item => item.Role).SingleAsync(cancellationToken);
+            if (issuerRole == HouseholdRole.Administrator && existing.Role != HouseholdRole.Member)
+                return new(InvitationAcceptanceStatus.Unavailable);
+        }
+        else if (existing is not null)
+        {
+            // Standard invitations never overwrite or reactivate a membership.
             return new(InvitationAcceptanceStatus.MembershipExists);
         }
 
@@ -286,15 +429,35 @@ public class HouseholdInvitationService(
             return new(InvitationAcceptanceStatus.Unavailable);
         }
 
-        var member = new HouseholdMembership
+        if (existing is not null)
         {
-            HouseholdId = invitation.HouseholdId,
-            UserId = recipientUserId,
-            Role = HouseholdRole.Member,
-            Status = MembershipStatus.Active,
-            JoinedAtUtc = now
-        };
-        database.HouseholdMemberships.Add(member);
+            // Preserve original join date and membership identity. Privileged
+            // access must be granted again explicitly by an owner.
+            existing.Status = MembershipStatus.Active;
+            existing.Role = HouseholdRole.Member;
+
+            // Invalidate competing invitations tied to the same removal event.
+            // The consumed invitation itself is the durable reinstatement audit.
+            await database.HouseholdInvitations.Where(item =>
+                item.ReinstatementRemovalEventId == invitation.ReinstatementRemovalEventId
+                && item.Id != invitation.Id && item.AcceptedAtUtc == null && item.RevokedAtUtc == null)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(item => item.RevokedAtUtc,
+                        item => (DateTimeOffset?)(item.CreatedAtUtc > now ? item.CreatedAtUtc : now))
+                    .SetProperty(item => item.RevokedByUserId, (Guid?)recipientUserId),
+                    cancellationToken);
+        }
+        else
+        {
+            database.HouseholdMemberships.Add(new HouseholdMembership
+            {
+                HouseholdId = invitation.HouseholdId,
+                UserId = recipientUserId,
+                Role = HouseholdRole.Member,
+                Status = MembershipStatus.Active,
+                JoinedAtUtc = now
+            });
+        }
         await database.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return new(InvitationAcceptanceStatus.Accepted,
@@ -352,7 +515,7 @@ public class HouseholdInvitationService(
 
         return new HouseholdInvitationSummary(invitation.Id, invitation.NormalizedEmail,
             invitation.PhoneNumber, invitation.CreatedAtUtc, invitation.ExpiresAtUtc,
-            status);
+            status, invitation.ReinstatementRemovalEventId is not null);
     }
 }
 
@@ -371,7 +534,10 @@ public record HouseholdInvitationSummary(
     string? PhoneNumber,
     DateTimeOffset CreatedAtUtc,
     DateTimeOffset ExpiresAtUtc,
-    string Status);
+    string Status,
+    bool IsReinstatement = false);
+
+public record FormerHouseholdMemberSummary(Guid UserId, string DisplayName, string PreviousRole);
 
 public record InvitationCreatedResponse(HouseholdInvitationSummary Invitation, string Token)
 {

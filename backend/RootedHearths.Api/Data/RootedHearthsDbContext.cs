@@ -445,6 +445,21 @@ public class RootedHearthsDbContext
             entity.Property(invitation => invitation.CreatedByUserId)
                 .HasColumnName("created_by_user_id");
 
+            entity.Property(invitation => invitation.ReinstatementRemovalEventId)
+                .HasColumnName("reinstatement_removal_event_id");
+
+            // A removal may be reversed at most once, regardless of how many
+            // fresh invitations were issued for it.
+            entity.HasIndex(invitation => invitation.ReinstatementRemovalEventId)
+                .HasDatabaseName("UX_household_invitation_accepted_reinstatement")
+                .IsUnique()
+                .HasFilter("reinstatement_removal_event_id IS NOT NULL AND accepted_at_utc IS NOT NULL");
+
+            entity.HasOne<HouseholdMemberRemovalEvent>()
+                .WithMany()
+                .HasForeignKey(invitation => invitation.ReinstatementRemovalEventId)
+                .OnDelete(DeleteBehavior.Restrict);
+
             entity.Property(invitation => invitation.NormalizedEmail)
                 .HasColumnName("normalized_email")
                 .HasMaxLength(256);

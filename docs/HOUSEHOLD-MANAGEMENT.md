@@ -51,7 +51,7 @@ Owners and administrators can manage invitations for the selected household; the
 
 Every active member may view the directory of their selected active household. The backend authorizes the caller and fetches active, non-pending members in one database query. Anonymous requests return 401; missing, deleted or inaccessible households return 404. The response contains only user identifiers, display names, household roles, join timestamps and a caller indicator, never private email addresses, phone numbers, account credentials or verification state.
 
-The directory loads explicitly on expansion and can be refreshed. Switching households or closing the panel destroys the component and discards its state. Revoked access is enforced on the next request; real-time revocation notification is not implemented yet. Member removal is available in the member directory; voluntary departure is available in household management; reinstatement and ownership transfer remain separate future mutations.
+The directory loads explicitly on expansion and can be refreshed. Switching households or closing the panel destroys the component and discards its state. Revoked access is enforced on the next request; real-time revocation notification is not implemented yet. Member removal is available in the member directory; voluntary departure is available in household management; reinstatement is available via explicit backend invitations; ownership transfer remains a future mutation.
 
 ## Non-owner role management
 
@@ -79,7 +79,7 @@ target, prior role, UTC timestamp). Failed or concurrent duplicate removals
 do not add audit records. Account, join timestamp, role, other households and
 historical data remain intact. Subsequent authorized requests exclude the
 revoked household even with the existing login session. An invitation cannot
-reactivate the membership; a future explicit reinstatement workflow is needed.
+reactivate the membership; an explicit reinstatement invitation is required.
 Existing invitations issued by the removed manager fail their current issuer
 authorization checks. The member directory offers Remove member only for eligible targets. A named
 confirmation explains the loss of household access and preservation of the
@@ -119,5 +119,15 @@ expected role, blocks concurrent mutations, and reloads accessible households
 after a successful or ambiguous departure. It closes stale panels and clears
 saved selection before reloading, then saves the next accessible household
 or leaves selection empty. If refresh fails, the page offers an explicit
-retry without repeating the departure. Reinstatement, ownership transfer
-and real-time revocation remain future work.
+retry without repeating the departure. Reinstatement requires explicit consent through a new targeted invitation; ownership transfer and real-time revocation remain future work.
+
+## Membership reinstatement
+
+Authorized managers can list eligible former members and issue an explicit
+reinstatement invitation tied to a removal audit event. Owners can invite
+former members of any role; administrators may invite former Members only.
+No access changes until the original account accepts the new invitation.
+The returning membership is always Member, preserving the same membership
+record and original join time. Acceptance and its linked invitation audit
+are atomic. See [Invitations](INVITATIONS.md) for API and security details.
+The management interface for issuing reinstatement invitations is pending.

@@ -226,6 +226,10 @@ namespace RootedHearths.Api.Data.Migrations
                         .HasColumnType("character varying(16)")
                         .HasColumnName("phone_number");
 
+                    b.Property<Guid?>("ReinstatementRemovalEventId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reinstatement_removal_event_id");
+
                     b.Property<DateTimeOffset?>("RevokedAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("revoked_at_utc");
@@ -247,6 +251,11 @@ namespace RootedHearths.Api.Data.Migrations
                     b.HasIndex("CreatedByUserId");
 
                     b.HasIndex("HouseholdId");
+
+                    b.HasIndex("ReinstatementRemovalEventId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_household_invitation_accepted_reinstatement")
+                        .HasFilter("reinstatement_removal_event_id IS NOT NULL AND accepted_at_utc IS NOT NULL");
 
                     b.HasIndex("RevokedByUserId");
 
@@ -734,6 +743,11 @@ namespace RootedHearths.Api.Data.Migrations
                         .HasForeignKey("HouseholdId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("RootedHearths.Api.Households.HouseholdMemberRemovalEvent", null)
+                        .WithMany()
+                        .HasForeignKey("ReinstatementRemovalEventId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("RootedHearths.Api.Identity.ApplicationUser", null)
                         .WithMany()

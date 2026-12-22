@@ -10,6 +10,10 @@ public class HouseholdInvitation
 
     public Guid CreatedByUserId { get; set; }
 
+    // Only explicit reinstatement invitations are linked to a removal event.
+    // The event binds this capability to one household, account and revocation.
+    public Guid? ReinstatementRemovalEventId { get; set; }
+
     public string? NormalizedEmail { get; set; }
 
     // Canonical E.164 format; no formatting punctuation or whitespace.
