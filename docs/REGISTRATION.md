@@ -87,4 +87,38 @@ On the invitation page, signed-out recipients can select **Create an account**. 
 
 Each verification challenge is requested explicitly. The challenge ID and entered code are kept only in component memory, so resuming after a refresh requires requesting a new challenge for any unverified contact, subject to server cooldowns. The server controls verification state; after confirmation, the client reloads the enrollment status before showing password entry. Password and confirmation are cleared after submission. Activation creates the account but does not sign in or join a household: the recipient returns to the existing sign-in and acceptance controls.
 
-The interface handles disabled registration (503), invalid or expired enrollment, conflicting state, and rate limits without exposing raw server errors. Registration remains disabled by default; no delivery provider or automatic maintenance is added. Integration tests use fictional contacts and fake delivery only. A deployed provider and cleanup scheduling are prerequisites for a live enrollment test.
+The interface handles disabled registration (503), invalid or expired enrollment, conflicting state, and rate limits without exposing raw server errors. Registration remains disabled by default. Automated integration tests use fictional contacts and fake delivery only. A deployed provider and cleanup scheduling are prerequisites for production enrollment.
+
+
+## Local development delivery (Mailpit)
+
+For manual enrollment testing, run Mailpit natively on the development computer.
+Bind its SMTP server to 127.0.0.1:1025 and web inbox to 127.0.0.1:8025.
+Do not enable SMTP forwarding or relaying, expose the inbox, or expose the
+development API through a tunnel, reverse proxy, or LAN binding.
+
+Both configuration flags default to false. Use process-local environment variables
+`Registration__Enabled=true` and `Registration__DevelopmentMailpitEnabled=true`
+with ASP.NET Core's Development environment. Enabling the Mailpit flag outside
+Development fails startup. Enrollment additionally rejects non-loopback requests
+when this provider is registered.
+
+Use fictional contacts only: emails at example.test and phones from
++12025550100 through +12025550199. The development registration start endpoint
+rejects other contacts before creating a pending account. Email verification
+arrives in Mailpit at the supplied fictional email address. SMS verification
+arrives as an email to sms-<digits>@example.test. Enter the original verification
+code from the message body into the application. The provider uses the same
+challenge issuance, confirmation, expiration, rate limits, audit and activation
+services as the normal enrollment flow; it never auto-confirms either channel.
+
+The SMTP connection is deliberately fixed to local loopback, with no credentials
+or TLS for this local-only transport. A missing Mailpit process fails delivery
+rather than verifying the contact. Use a dedicated development database, clear
+test messages when finished, and unset both flags before running normally.
+Abandoned enrollments still need the existing maintenance operation; do not
+reuse the same reserved addresses for unrelated test registrations.
+
+No production email/SMS delivery, automatic cleanup, or production readiness
+is provided by this development adapter. Never use real personal contacts in
+this mode or transfer the development database or inbox to production.

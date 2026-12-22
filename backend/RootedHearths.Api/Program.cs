@@ -38,6 +38,11 @@ builder.Services.AddScoped<HouseholdInvitationService>();
 builder.Services.AddSingleton<TimeProvider>(TimeProvider.System);
 builder.Services.AddScoped<InvitationRegistrationService>();
 
+DevelopmentMailpitDelivery.Register(
+    builder.Services,
+    builder.Environment.IsDevelopment(),
+    builder.Configuration.GetValue<bool>(DevelopmentMailpitDelivery.ConfigurationKey));
+
 // Resolve the optional delivery port only from an enabled enrollment route.
 // A factory avoids validating an unconfigured delivery service at application startup.
 builder.Services.AddScoped<ContactVerificationService>(services => new ContactVerificationService(

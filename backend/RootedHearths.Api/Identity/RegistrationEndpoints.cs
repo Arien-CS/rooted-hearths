@@ -11,6 +11,9 @@ public static class RegistrationEndpoints
 
     public static void MapRootedHearthsRegistration(this WebApplication app)
     {
+        var usesDevelopmentDelivery = app.Services.GetRequiredService<IServiceProviderIsService>()
+            .IsService(typeof(DevelopmentMailpitDelivery));
+
         var registration = app.MapGroup(Prefix)
             .AllowAnonymous()
             .RequireRateLimiting(RateLimitPolicy);
@@ -25,6 +28,14 @@ public static class RegistrationEndpoints
             if (!app.Configuration.GetValue<bool>("Registration:Enabled")
                 || !context.RequestServices.GetRequiredService<IServiceProviderIsService>()
                     .IsService(typeof(IContactVerificationDelivery)))
+            {
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            }
+
+            if (usesDevelopmentDelivery
+                && (!app.Environment.IsDevelopment()
+                    || !app.Configuration.GetValue<bool>(DevelopmentMailpitDelivery.ConfigurationKey)
+                    || !DevelopmentMailpitDelivery.IsLoopback(context.Connection.RemoteIpAddress)))
             {
                 return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
             }
@@ -58,6 +69,12 @@ public static class RegistrationEndpoints
                 && await service.ValidateAsync(existingId, existingSecret, cancellationToken) is not null)
             {
                 return Results.Conflict("A registration is already in progress.");
+            }
+
+            if (usesDevelopmentDelivery
+                && !DevelopmentMailpitDelivery.IsTestRegistration(request.Email, request.PhoneNumber))
+            {
+                return Results.BadRequest("Development registration requires fictional contacts.");
             }
 
             var result = await service.BeginAsync(request.InvitationToken, request.DisplayName,
