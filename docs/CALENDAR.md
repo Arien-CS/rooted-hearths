@@ -5,7 +5,7 @@
 The initial calendar is household-shared, with a separate event ID for each
 record. Personal visibility, recurrence, source metadata, colors and external
 calendar subscriptions will be implemented explicitly in later increments.
-The calendar API, monthly/agenda views, event creation and editing are implemented. Deletion and recovery controls are the current increment.
+The calendar API, monthly/agenda views, event creation, editing, deletion and recovery are implemented. Day/week views are the current increment.
 
 - A timed event stores UTC start/end instants and its original IANA time-zone
   identifier. The API rejects unknown zones and normalizes incoming instants
@@ -165,7 +165,7 @@ Buttons and navigation are disabled during confirmation/submission, except
 for the confirmation and cancel controls (disabled during submission).
 The server response must identify the same household and event, advance the
 revision, and reflect the requested deletion state before reporting success.
-Success reloads the visible month rather than assuming the local copy is
+Success reloads the visible date range rather than assuming the local copy is
 authoritative. A conflict or uncertain response clears the current list
 and requires a fresh fetch and confirmation; there is no automatic retry.
 A missing event or denied access clears private content before revalidation.
@@ -179,3 +179,26 @@ zone, except date-only events retain their civil dates. Active and deleted
 lists are filtered separately and never mixed. An all-months deletion-time
 trash index, permanent deletion, retention, recurrence and real-time
 synchronization remain future increments.
+
+
+## Day and week views
+
+Day displays the selected civil date and Week displays the Sunday-first
+week containing that date, including days in adjacent months or years.
+Each day separates all-day events from timed events in a chronological
+schedule. Weekly sections stack on phones and use two columns on larger
+screens; the editor and event actions are shared with the monthly and
+agenda views. Each weekly day has an Add event shortcut that prefills that
+date. Multi-day events appear on every overlapping day, with a single
+inline confirmation tied to the clicked occurrence; writes still target
+the one original event ID and revision.
+
+Previous/next move by the effective day, week or month; Today resets the
+selected civil date. Changing views keeps the selected date as the anchor.
+Month and agenda share one interval, so toggling between them does not
+refetch unnecessarily. Switching to day/week or navigating fetches a fresh
+bounded interval with local midnight boundaries, including DST changes.
+A saturated monthly list can be narrowed to week or day. Recovery continues
+to use the scheduled month, and closing recovery returns to the previous
+calendar view anchored on the selected date. Successful creation/editing
+in day/week keeps the view and selects the event's start day.

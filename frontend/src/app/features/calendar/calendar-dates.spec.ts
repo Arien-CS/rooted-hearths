@@ -1,6 +1,7 @@
 import { CalendarEvent } from '../../core/services/calendar.service';
 import {
-  eventOnDay, eventTimeLabel, localDate, localDateKey, monthDays, monthRange, shiftMonth
+  eventOnDay, eventTimeLabel, localDate, localDateKey, monthDays, monthRange, shiftMonth,
+  periodDays, periodLabel, periodRange, shiftPeriod, weekStart
 } from './calendar-dates';
 
 function event(overrides: Partial<CalendarEvent> = {}): CalendarEvent {
@@ -57,4 +58,51 @@ describe('calendar date helpers', () => {
     expect(days.filter(day => day.events.length).map(day => day.key))
       .toEqual(['2027-03-14', '2027-03-15', '2027-03-16']);
   });
+
+  it('fetches a single civil day, including DST transition days, using local midnight boundaries', () => {
+    const range = periodRange(localDate('2027-03-14'), 'day');
+    expect(range).toEqual({
+      startDate: '2027-03-14', endDateExclusive: '2027-03-15',
+      startsAtUtc: new Date(2027, 2, 14).toISOString(),
+      endsAtUtc: new Date(2027, 2, 15).toISOString()
+    });
+    expect(periodDays(localDate('2027-03-14'), 'day', [])).toHaveLength(1);
+  });
+
+  it('uses a Sunday-first week across month and year boundaries', () => {
+    const anchor = localDate('2027-12-31');
+    expect(localDateKey(weekStart(anchor))).toBe('2027-12-26');
+    expect(periodRange(anchor, 'week')).toEqual({
+      startDate: '2027-12-26', endDateExclusive: '2028-01-02',
+      startsAtUtc: new Date(2027, 11, 26).toISOString(),
+      endsAtUtc: new Date(2028, 0, 2).toISOString()
+    });
+    expect(periodDays(anchor, 'week', []).map(day => day.key)).toEqual([
+      '2027-12-26', '2027-12-27', '2027-12-28', '2027-12-29',
+      '2027-12-30', '2027-12-31', '2028-01-01'
+    ]);
+    expect(periodLabel(anchor, 'week')).toContain('2027');
+    expect(periodLabel(anchor, 'week')).toContain('2028');
+  });
+
+  it('moves days, weeks and months by civil dates without fixed elapsed-hour arithmetic', () => {
+    expect(localDateKey(shiftPeriod(localDate('2027-03-14'), 'day', 1))).toBe('2027-03-15');
+    expect(localDateKey(shiftPeriod(localDate('2027-03-14'), 'week', 1))).toBe('2027-03-21');
+    expect(localDateKey(shiftPeriod(localDate('2027-03-14'), 'week', -1))).toBe('2027-03-07');
+    expect(localDateKey(shiftPeriod(localDate('2027-12-31'), 'month', 1))).toBe('2028-01-01');
+  });
+
+  it('groups timed and all-day events separately on every overlapping day', () => {
+    const allDay = event({ id: 'all-day', startDate: '2027-03-14', endDateExclusive: '2027-03-16' });
+    const timed = event({ id: 'timed', isAllDay: false, startDate: null, endDateExclusive: null,
+      startsAtUtc: new Date(2027, 2, 14, 23).toISOString(),
+      endsAtUtc: new Date(2027, 2, 16).toISOString(), timeZoneId: 'UTC' });
+    const week = periodDays(localDate('2027-03-14'), 'week', [timed, allDay]);
+    expect(week[0]?.allDayEvents).toEqual([allDay]);
+    expect(week[0]?.timedEvents).toEqual([timed]);
+    expect(week[1]?.allDayEvents).toEqual([allDay]);
+    expect(week[1]?.timedEvents).toEqual([timed]);
+    expect(week[2]?.events).toEqual([]);
+  });
+
 });

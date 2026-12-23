@@ -324,14 +324,19 @@
 
   .calendar-view-actions {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     width: 100%;
     gap: 8px;
   }
 
+  .calendar-today {
+    justify-self: start;
+  }
+
   .view-toggle {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    width: 100%;
   }
 
   .secondary-button {
@@ -430,5 +435,91 @@
   .event-actions button {
     flex: 1 1 100px;
     min-width: 0;
+  }
+}
+
+.schedule-days {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+  min-width: 0;
+}
+
+.schedule-day {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--rh-card-border);
+  border-radius: 12px;
+  background: var(--rh-subtle);
+}
+
+.schedule-day.selected-schedule-day {
+  border-color: var(--rh-accent);
+}
+
+.day-schedule .schedule-day {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.schedule-day-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.schedule-day-header h3 {
+  font-size: 1rem;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.schedule-day-header [aria-current="date"] {
+  color: var(--rh-accent);
+}
+
+.schedule-day-header button {
+  min-height: 44px;
+}
+
+.schedule-category {
+  font-size: .88rem;
+  color: var(--rh-muted);
+  margin: 0;
+}
+
+.schedule-all-day,
+.schedule-timed {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.schedule-day .calendar-event h5 {
+  font-size: 1rem;
+  margin: 0;
+}
+
+.schedule-empty {
+  color: var(--rh-muted);
+  margin: 0;
+}
+
+@media (min-width: 800px) {
+  .week-schedule {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+}
+
+@media (max-width: 360px) {
+  .view-toggle {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

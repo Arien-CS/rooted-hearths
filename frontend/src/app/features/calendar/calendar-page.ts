@@ -13,8 +13,10 @@ import { draftFromEvent } from './calendar-event-draft';
 import { canChangeDeletion, confirmsDeletionChange, matchesCalendarView } from './calendar-deletion';
 import type { CalendarDeletionAction } from './calendar-deletion';
 import {
-  eventOrder, eventTimeLabel, localDate, localDateKey, monthDays, monthRange, monthStart, shiftMonth
+  eventOrder, eventTimeLabel, localDate, localDateKey, monthStart, periodDays, periodLabel,
+  periodRange, shiftPeriod
 } from './calendar-dates';
+import type { CalendarPeriod, CalendarView } from './calendar-dates';
 
 @Component({
   selector: 'app-calendar-page',
@@ -40,17 +42,23 @@ export class CalendarPage {
   protected readonly loaded = signal(false);
   protected readonly error = signal('');
   protected readonly events = signal<CalendarEvent[]>([]);
-  private readonly monthKey = signal(localDateKey(monthStart(new Date())));
-  protected readonly zone = signal(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
-  protected readonly month = computed(() => {
-    // Retain the civil month even if the device changes time zones.
-    this.zone();
-    return localDate(this.monthKey());
-  });
   protected readonly selectedDay = signal(localDateKey(new Date()));
-  protected readonly view = signal<'month' | 'agenda'>('month');
+  protected readonly zone = signal(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+  protected readonly anchor = computed(() => {
+    // Retain the civil date even if the device changes time zones.
+    this.zone();
+    return localDate(this.selectedDay());
+  });
+  protected readonly month = computed(() => monthStart(this.anchor()));
+  protected readonly view = signal<CalendarView>('month');
   protected readonly recoveryOpen = signal(false);
-  protected readonly changeTarget = signal<{ event: CalendarEvent; action: CalendarDeletionAction } | null>(null);
+  protected readonly period = computed<CalendarPeriod>(() => {
+    const view = this.view();
+    return this.recoveryOpen() || view === 'agenda' ? 'month' : view;
+  });
+  protected readonly changeTarget = signal<{
+    event: CalendarEvent; action: CalendarDeletionAction; occurrenceKey: string
+  } | null>(null);
   protected readonly changeError = signal('');
   protected readonly editorDay = signal<string | null>(null);
   protected readonly editingEvent = signal<CalendarEvent | null>(null);
@@ -62,11 +70,10 @@ export class CalendarPage {
   protected readonly busy = computed(() => this.contextLoading() || this.loading() || this.savingEvent());
   protected readonly navigationBlocked = computed(() => this.busy() || this.editorDay() !== null || this.changeTarget() !== null);
   protected readonly today = signal(localDateKey(new Date()));
-  protected readonly monthLabel = computed(() =>
-    this.month().toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
-  );
+  protected readonly monthLabel = computed(() => periodLabel(this.anchor(), 'month'));
+  protected readonly dateLabel = computed(() => periodLabel(this.anchor(), this.period()));
   protected readonly weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  protected readonly days = computed(() => monthDays(this.month(), this.events()));
+  protected readonly days = computed(() => periodDays(this.anchor(), this.period(), this.events()));
   protected readonly leadingBlanks = computed(() => Array.from({ length: this.month().getDay() }));
   protected readonly trailingBlanks = computed(() => Array.from({
     length: (7 - (this.leadingBlanks().length + this.days().length) % 7) % 7
@@ -132,7 +139,7 @@ export class CalendarPage {
     this.today.set(localDateKey(new Date()));
 
     const deleted = this.recoveryOpen();
-    const range = monthRange(this.month());
+    const range = periodRange(this.anchor(), this.period());
     const request = deleted ? this.calendar.list(current.id, range, true) : this.calendar.list(current.id, range);
     request.pipe(
       takeUntilDestroyed(this.destroyRef),
@@ -153,11 +160,10 @@ export class CalendarPage {
     }
   }
 
-  protected moveMonth(offset: number): void {
+  protected movePeriod(offset: number): void {
     if (this.navigationBlocked() || !this.household()) return;
     this.notice.set('');
-    const next = shiftMonth(this.month(), offset);
-    this.monthKey.set(localDateKey(next));
+    const next = shiftPeriod(this.anchor(), this.period(), offset);
     this.selectedDay.set(localDateKey(next));
     this.loadEvents();
   }
@@ -166,19 +172,24 @@ export class CalendarPage {
     if (this.navigationBlocked() || !this.household()) return;
     this.notice.set('');
     const now = new Date();
-    this.monthKey.set(localDateKey(monthStart(now)));
     this.selectedDay.set(localDateKey(now));
     this.loadEvents();
   }
 
   protected selectDay(key: string): void {
-    if (!this.navigationBlocked() && this.days().some(day => day.key === key)) {
+    if (!this.navigationBlocked() && !this.recoveryOpen() && this.days().some(day => day.key === key)) {
       this.selectedDay.set(key);
     }
   }
 
-  protected setView(view: 'month' | 'agenda'): void {
-    if (!this.navigationBlocked() && !this.recoveryOpen()) this.view.set(view);
+  protected setView(view: CalendarView): void {
+    if (this.navigationBlocked() || this.recoveryOpen() || view === this.view()) return;
+    const previousPeriod = this.period();
+    this.notice.set('');
+    this.view.set(view);
+    // Month and agenda share one interval; changing the interval always fetches
+    // fresh authorized results. The selected civil date anchors the new view.
+    if (previousPeriod !== this.period()) this.loadEvents();
   }
 
   protected toggleRecovery(): void {
@@ -189,8 +200,10 @@ export class CalendarPage {
     this.loadEvents();
   }
 
-  protected openCreate(): void {
-    if (this.navigationBlocked() || this.recoveryOpen() || !this.household() || !this.loaded()) return;
+  protected openCreate(dayKey = this.selectedDay()): void {
+    if (this.navigationBlocked() || this.recoveryOpen() || !this.household() || !this.loaded()
+        || !this.days().some(day => day.key === dayKey)) return;
+    this.selectedDay.set(dayKey);
     this.notice.set('');
     this.editorError.set('');
     this.reviewRequired.set(false);
@@ -260,7 +273,7 @@ export class CalendarPage {
     ).subscribe({
       next: saved => {
         // Do not optimistically display response data; reload the authorized
-        // month after the server confirms the write.
+        // date range after the server confirms the write.
         const day = this.requestDay(saved);
         if (saved.householdId !== current.id || saved.deletedAtUtc !== null || !day
             || (target && (saved.id !== target.id || !Number.isSafeInteger(saved.revision) || saved.revision <= target.revision))) {
@@ -269,7 +282,7 @@ export class CalendarPage {
         }
         this.closeEditor();
         this.showEventDay(day);
-        if (!target) this.view.set('month');
+        if (!target && this.view() === 'agenda') this.view.set('month');
         this.notice.set(target ? 'Event updated.' : 'Event created.');
         this.loadEvents();
       },
@@ -300,7 +313,9 @@ export class CalendarPage {
     });
   }
 
-  protected beginDeletionChange(event: CalendarEvent, action: CalendarDeletionAction): void {
+  protected beginDeletionChange(
+    event: CalendarEvent, action: CalendarDeletionAction, occurrenceKey: string
+  ): void {
     const current = this.household();
     if (!current || !this.loaded() || this.navigationBlocked()
         || this.recoveryOpen() !== (action === 'restore')) return;
@@ -311,11 +326,11 @@ export class CalendarPage {
     }
     this.notice.set('');
     this.changeError.set('');
-    this.changeTarget.set({ event: snapshot, action });
+    this.changeTarget.set({ event: snapshot, action, occurrenceKey });
     // Start on the safe option, including when the confirmation is near
     // the bottom of a small screen.
     afterNextRender(() => {
-      if (this.changeTarget()?.event.id === snapshot.id) {
+      if (this.changeTarget()?.event.id === snapshot.id && this.changeTarget()?.occurrenceKey === occurrenceKey) {
         this.host.nativeElement.querySelector<HTMLButtonElement>('.cancel-deletion-change')?.focus();
       }
     }, { injector: this.injector });
@@ -329,7 +344,8 @@ export class CalendarPage {
     afterNextRender(() => {
       const buttons = this.host.nativeElement.querySelectorAll<HTMLButtonElement>(
         target.action === 'delete' ? '.delete-event' : '.restore-event');
-      Array.from(buttons).find(button => button.dataset['eventId'] === target.event.id)?.focus();
+      Array.from(buttons).find(button => button.dataset['eventId'] === target.event.id
+        && button.dataset['occurrenceKey'] === target.occurrenceKey)?.focus();
     }, { injector: this.injector });
   }
 
@@ -358,7 +374,7 @@ export class CalendarPage {
         this.notice.set(action === 'delete'
           ? 'Event deleted. You can restore it from Deleted events.'
           : 'Event restored. Return to the calendar to see it.');
-        // Retain the visible month (including events spanning multiple months).
+        // Retain the visible date range (including events spanning multiple days).
         this.loadEvents();
       },
       error: (error: HttpErrorResponse) => {
@@ -415,7 +431,6 @@ export class CalendarPage {
   }
 
   private showEventDay(day: string): void {
-    this.monthKey.set(day.slice(0, 7) + '-01');
     this.selectedDay.set(day);
   }
 
@@ -463,7 +478,11 @@ export class CalendarPage {
       return;
     }
     this.error.set(calendarRequest && error.status === 422
-      ? 'This month contains too many events to display. A smaller date-range view will be added.'
+      ? this.recoveryOpen()
+        ? 'This month contains too many deleted events to display.'
+        : this.period() === 'day'
+          ? 'This day contains too many events to display.'
+          : 'This date range contains too many events. Try a smaller day or week view.'
       : (this.recoveryOpen()
         ? 'Unable to load deleted events. Please refresh and try again.'
         : 'Unable to load the calendar. Please refresh and try again.'));

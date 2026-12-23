@@ -1,10 +1,15 @@
 import type { CalendarEvent, CalendarRange } from '../../core/services/calendar.service';
 
+export type CalendarPeriod = 'day' | 'week' | 'month';
+export type CalendarView = CalendarPeriod | 'agenda';
+
 export interface CalendarDay {
   key: string;
   number: number;
   label: string;
   events: CalendarEvent[];
+  allDayEvents: CalendarEvent[];
+  timedEvents: CalendarEvent[];
 }
 
 export function localDateKey(date: Date): string {
@@ -37,20 +42,59 @@ export function shiftMonth(date: Date, offset: number): Date {
   return result;
 }
 
-export function nextDate(date: Date): Date {
+export function shiftDate(date: Date, days: number): Date {
   const result = new Date(date.getTime());
-  result.setDate(result.getDate() + 1);
+  result.setDate(result.getDate() + days);
   result.setHours(0, 0, 0, 0);
   return result;
 }
 
-export function monthRange(month: Date): CalendarRange {
-  const start = monthStart(month);
-  const end = shiftMonth(start, 1);
+export function nextDate(date: Date): Date {
+  return shiftDate(date, 1);
+}
+
+export function weekStart(date: Date): Date {
+  // Match the existing Sunday-first month grid.
+  return shiftDate(date, -date.getDay());
+}
+
+export function periodStart(date: Date, period: CalendarPeriod): Date {
+  if (period === 'month') return monthStart(date);
+  if (period === 'week') return weekStart(date);
+  return shiftDate(date, 0);
+}
+
+export function shiftPeriod(date: Date, period: CalendarPeriod, offset: number): Date {
+  // For weeks, preserve the selected weekday across navigation.
+  return period === 'month' ? shiftMonth(date, offset)
+    : shiftDate(date, offset * (period === 'week' ? 7 : 1));
+}
+
+export function periodRange(date: Date, period: CalendarPeriod): CalendarRange {
+  const start = periodStart(date, period);
+  const end = shiftPeriod(start, period, 1);
   return {
     startDate: localDateKey(start), endDateExclusive: localDateKey(end),
     startsAtUtc: start.toISOString(), endsAtUtc: end.toISOString()
   };
+}
+
+export function monthRange(month: Date): CalendarRange {
+  return periodRange(month, 'month');
+}
+
+export function periodLabel(date: Date, period: CalendarPeriod): string {
+  if (period === 'month') return date.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  if (period === 'day') {
+    return date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+  }
+  const first = weekStart(date);
+  const last = shiftDate(first, 6);
+  const firstOptions: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' };
+  if (first.getFullYear() !== last.getFullYear()) firstOptions.year = 'numeric';
+  const firstLabel = first.toLocaleDateString(undefined, firstOptions);
+  const lastLabel = last.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  return firstLabel + ' – ' + lastLabel;
 }
 
 export function eventOnDay(event: CalendarEvent, day: Date): boolean {
@@ -75,19 +119,26 @@ export function eventOrder(a: CalendarEvent, b: CalendarEvent): number {
     || a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
 }
 
-export function monthDays(month: Date, events: CalendarEvent[]): CalendarDay[] {
-  const start = monthStart(month);
-  const end = shiftMonth(start, 1);
+export function periodDays(anchor: Date, period: CalendarPeriod, events: CalendarEvent[]): CalendarDay[] {
+  const start = periodStart(anchor, period);
+  const end = shiftPeriod(start, period, 1);
   const days: CalendarDay[] = [];
   for (let date = start; date < end; date = nextDate(date)) {
     const key = localDateKey(date);
+    const overlapping = events.filter(event => eventOnDay(event, date)).sort(eventOrder);
     days.push({
       key, number: date.getDate(),
       label: date.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }),
-      events: events.filter(event => eventOnDay(event, date)).sort(eventOrder)
+      events: overlapping,
+      allDayEvents: overlapping.filter(event => event.isAllDay),
+      timedEvents: overlapping.filter(event => !event.isAllDay)
     });
   }
   return days;
+}
+
+export function monthDays(month: Date, events: CalendarEvent[]): CalendarDay[] {
+  return periodDays(month, 'month', events);
 }
 
 export function eventTimeLabel(event: CalendarEvent, selectedDay?: string): string {

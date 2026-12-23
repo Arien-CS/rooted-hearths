@@ -8,7 +8,7 @@ import { CalendarEvent, CalendarRange, CalendarService } from '../../core/servic
 import { AuthService } from '../../core/services/auth.service';
 import { HouseholdService } from '../../core/services/household.service';
 import { HouseholdSelectionService } from '../../core/services/household-selection.service';
-import { localDateKey, monthRange, nextDate, shiftMonth } from './calendar-dates';
+import { localDateKey, monthRange, nextDate, periodRange, shiftDate, shiftMonth, weekStart } from './calendar-dates';
 
 describe('CalendarPage', () => {
   let fixture: ComponentFixture<CalendarPage>;
@@ -679,6 +679,167 @@ describe('CalendarPage', () => {
     expect(navigateByUrl).toHaveBeenCalledWith('/login');
     expect(fixture.nativeElement.textContent).not.toContain('Fictional shared event');
     expect(fixture.nativeElement.querySelector('.event-confirmation')).toBeNull();
+  });
+
+
+  it('switches to a bounded one-day range and separates all-day and timed events', () => {
+    const today = localDateKey(new Date());
+    const timed = currentEvent({ id: 'timed', title: 'Timed appointment', isAllDay: false,
+      startDate: null, endDateExclusive: null,
+      startsAtUtc: new Date(today + 'T09:00').toISOString(),
+      endsAtUtc: new Date(today + 'T10:00').toISOString(), timeZoneId: 'UTC' });
+    render();
+    list.mockReturnValue(of([currentEvent(), timed]));
+    click('.day-view');
+    expect(list).toHaveBeenLastCalledWith(household.id, periodRange(new Date(), 'day'));
+    expect(fixture.nativeElement.querySelector('.day-schedule .schedule-all-day').textContent)
+      .toContain('Fictional shared event');
+    expect(fixture.nativeElement.querySelector('.day-schedule .schedule-timed').textContent)
+      .toContain('Timed appointment');
+    expect(fixture.nativeElement.querySelector('.month-grid')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.month-next').getAttribute('aria-label')).toBe('Next day');
+    click('.month-next');
+    expect(list).toHaveBeenLastCalledWith(household.id, periodRange(shiftDate(new Date(), 1), 'day'));
+    expect(fixture.nativeElement.textContent).toContain('No events on this day');
+    click('.calendar-today');
+    expect(list).toHaveBeenLastCalledWith(household.id, periodRange(new Date(), 'day'));
+  });
+
+  it('loads a seven-day week around the selected date and moves one week at a time', () => {
+    render();
+    click('.week-view');
+    expect(list).toHaveBeenLastCalledWith(household.id, periodRange(new Date(), 'week'));
+    expect(fixture.nativeElement.querySelectorAll('.week-schedule .schedule-day')).toHaveLength(7);
+    expect(fixture.nativeElement.querySelector('.month-next').getAttribute('aria-label')).toBe('Next week');
+    expect(fixture.nativeElement.querySelector('.week-schedule').textContent).toContain('Fictional shared event');
+    click('.month-next');
+    expect(list).toHaveBeenLastCalledWith(household.id, periodRange(shiftDate(new Date(), 7), 'week'));
+    click('.month-previous');
+    expect(list).toHaveBeenLastCalledWith(household.id, periodRange(new Date(), 'week'));
+  });
+
+  it('uses the selected month day as the anchor for the day and week views', () => {
+    render();
+    click('.calendar-day');
+    const selected = monthRange(new Date()).startDate;
+    click('.day-view');
+    expect(list).toHaveBeenLastCalledWith(household.id, expect.objectContaining({ startDate: selected }));
+    click('.week-view');
+    expect(list).toHaveBeenLastCalledWith(household.id, periodRange(new Date(selected + 'T12:00'), 'week'));
+    click('.month-view');
+    expect(list).toHaveBeenLastCalledWith(household.id, monthRange(new Date()));
+    expect(fixture.nativeElement.querySelector('.calendar-day.selected .day-number').textContent.trim()).toBe('1');
+    const calls = list.mock.calls.length;
+    click('.agenda-view');
+    expect(list).toHaveBeenCalledTimes(calls);
+  });
+
+  it('creates an event for a particular week day and keeps the weekly view after save', () => {
+    render();
+    click('.week-view');
+    const firstDay = localDateKey(weekStart(new Date()));
+    click('.week-schedule .add-day-event');
+    expect(fixture.nativeElement.querySelector('#event-start-date').value).toBe(firstDay);
+    click('#event-all-day');
+    setInput('#event-title', 'Weekly addition');
+    const saved = currentEvent({
+      title: 'Weekly addition', startDate: firstDay,
+      endDateExclusive: localDateKey(nextDate(weekStart(new Date())))
+    });
+    create.mockReturnValue(of(saved));
+    list.mockReturnValue(of([saved]));
+    submitEvent();
+    expect(create).toHaveBeenCalledWith(household.id, expect.objectContaining({ startDate: firstDay }));
+    expect(list).toHaveBeenLastCalledWith(household.id, periodRange(new Date(), 'week'));
+    expect(fixture.nativeElement.querySelector('.week-schedule').textContent).toContain(saved.title);
+  });
+
+  it('displays a multi-day event on each overlapping day but opens only one deletion confirmation', () => {
+    render();
+    const start = weekStart(new Date());
+    const item = currentEvent({ startDate: localDateKey(start), endDateExclusive: localDateKey(shiftDate(start, 3)) });
+    list.mockReturnValue(of([item]));
+    click('.week-view');
+    expect(fixture.nativeElement.querySelectorAll('.week-schedule .delete-event')).toHaveLength(3);
+    const secondDay = localDateKey(shiftDate(start, 1));
+    click('.schedule-day[data-day="' + secondDay + '"] .delete-event');
+    expect(fixture.nativeElement.querySelectorAll('.event-confirmation')).toHaveLength(1);
+    expect(fixture.nativeElement.querySelector('.schedule-day[data-day="' + secondDay + '"] .event-confirmation')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('.week-schedule .delete-event').disabled).toBe(true);
+    const removed = { ...item, deletedAtUtc: new Date().toISOString(), revision: item.revision + 1 };
+    deleteEvent.mockReturnValue(of(removed));
+    list.mockReturnValue(of([]));
+    click('.confirm-deletion-change');
+    expect(deleteEvent).toHaveBeenCalledTimes(1);
+    expect(deleteEvent).toHaveBeenCalledWith(household.id, item.id, item.revision);
+    expect(list).toHaveBeenLastCalledWith(household.id, periodRange(new Date(), 'week'));
+    expect(fixture.nativeElement.querySelectorAll('.week-schedule .delete-event')).toHaveLength(0);
+  });
+
+  it('uses the scheduled month in recovery and restores the previously selected calendar view', () => {
+    render();
+    click('.day-view');
+    list.mockReturnValue(of([deletedEvent()]));
+    click('.deleted-events-toggle');
+    expect(list).toHaveBeenLastCalledWith(household.id, monthRange(new Date()), true);
+    expect(fixture.nativeElement.querySelector('.day-schedule')).toBeNull();
+    list.mockReturnValue(of([currentEvent()]));
+    click('.deleted-events-toggle');
+    expect(list).toHaveBeenLastCalledWith(household.id, periodRange(new Date(), 'day'));
+    expect(fixture.nativeElement.querySelector('.day-schedule')).not.toBeNull();
+  });
+
+  it('offers smaller ranges after a saturated month and fetches the week on selection', () => {
+    list.mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 422 })));
+    render();
+    expect(fixture.nativeElement.textContent).toContain('Try a smaller day or week view');
+    expect(fixture.nativeElement.querySelector('.month-grid')).toBeNull();
+    click('.week-view');
+    expect(list).toHaveBeenLastCalledWith(household.id, periodRange(new Date(), 'week'));
+    expect(fixture.nativeElement.textContent).toContain('Fictional shared event');
+  });
+
+  it('clears the previous month while loading a week and refuses concurrent navigation', () => {
+    render();
+    const pending = new Subject<CalendarEvent[]>();
+    list.mockReturnValue(pending);
+    click('.week-view');
+    expect(fixture.nativeElement.textContent).not.toContain('Fictional shared event');
+    expect(fixture.nativeElement.querySelector('.day-view').disabled).toBe(true);
+    expect(fixture.nativeElement.querySelector('.month-next').disabled).toBe(true);
+    click('.day-view');
+    expect(list).toHaveBeenCalledTimes(2);
+    pending.next([currentEvent({ householdId: other.id, title: 'Other household private event' }),
+      currentEvent({ deletedAtUtc: new Date().toISOString(), title: 'Deleted private event' })]);
+    pending.complete();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).not.toContain('Other household private event');
+    expect(fixture.nativeElement.textContent).not.toContain('Deleted private event');
+  });
+
+  it('clears the selected household and private content if a new day-view fetch is denied', () => {
+    render();
+    list.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 404 })));
+    click('.day-view');
+    expect(fixture.nativeElement.textContent).not.toContain('Fictional shared event');
+    expect(fixture.nativeElement.querySelector('.day-schedule')).toBeNull();
+    expect(clearSelection).toHaveBeenCalledWith(userId);
+  });
+
+  it('preserves the day view when an edited event moves to a different date', () => {
+    render();
+    click('.day-view');
+    click('.day-schedule .edit-event');
+    const targetDay = '2028-02-29';
+    setInput('#event-start-date', targetDay);
+    setInput('#event-end-date', targetDay);
+    const saved = currentEvent({ startDate: targetDay, endDateExclusive: '2028-03-01', revision: 2 });
+    edit.mockReturnValue(of(saved));
+    list.mockReturnValue(of([saved]));
+    submitEvent();
+    expect(list).toHaveBeenLastCalledWith(household.id, periodRange(new Date(targetDay + 'T12:00'), 'day'));
+    expect(fixture.nativeElement.querySelector('.day-schedule .schedule-day').getAttribute('data-day')).toBe(targetDay);
+    expect(fixture.nativeElement.textContent).toContain('Event updated.');
   });
 
 });
