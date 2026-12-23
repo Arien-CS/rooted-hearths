@@ -172,4 +172,24 @@ describe('InvitationRecipient', () => {
     expect(fixture.nativeElement.textContent).toContain('Send SMS code');
     expect(accept).not.toHaveBeenCalled();
   });
+  it('explains when a former member needs a targeted reinstatement invitation', () => {
+    accept.mockReturnValue(throwError(() => new HttpErrorResponse({
+      status: 409, error: 'Membership already exists.'
+    })));
+    fixture.detectChanges();
+    click('Accept invitation');
+    expect(fixture.nativeElement.textContent).toContain('new reinstatement invitation');
+    expect(saveSelection).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes an actual duplicate household name from a former membership', () => {
+    accept.mockReturnValue(throwError(() => new HttpErrorResponse({
+      status: 409, error: 'You already belong to a household with this name.'
+    })));
+    fixture.detectChanges();
+    click('Accept invitation');
+    expect(fixture.nativeElement.textContent).toContain('You already belong to a household with this name.');
+    expect(saveSelection).not.toHaveBeenCalled();
+  });
+
 });

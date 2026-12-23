@@ -137,7 +137,13 @@ export class InvitationRecipient implements OnInit {
         } else if (error.status === 404) {
           this.error.set('This invitation is unavailable. Check that your account has the verified contacts required by the invitation.');
         } else if (error.status === 409) {
-          this.error.set('You already have a membership or a household with that name. Contact the inviter.');
+          if (error.error === 'Membership already exists.') {
+            this.error.set('You already have or previously had a membership in this household. If you no longer have access, ask the inviter for a new reinstatement invitation.');
+          } else if (error.error === 'You already belong to a household with this name.') {
+            this.error.set('You already belong to a household with this name. Ask the inviter to use a different name.');
+          } else {
+            this.error.set('This invitation conflicts with an existing household membership. Contact the inviter.');
+          }
         } else if (error.status === 429) {
           this.error.set('Too many requests. Please try again later.');
         } else {

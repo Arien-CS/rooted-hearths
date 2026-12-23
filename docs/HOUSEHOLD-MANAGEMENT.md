@@ -130,4 +130,8 @@ No access changes until the original account accepts the new invitation.
 The returning membership is always Member, preserving the same membership
 record and original join time. Acceptance and its linked invitation audit
 are atomic. See [Invitations](INVITATIONS.md) for API and security details.
-The management interface for issuing reinstatement invitations is pending.
+In Manage invitations, expand Former members and choose Invite back. Enter
+the known verified contact and share the one-time invitation link privately.
+The directory does not expose contact details. Former members can accept only
+with their existing account. Refresh the member directory and invitation lists
+after acceptance to see the restored Member.

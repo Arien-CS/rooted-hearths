@@ -17,7 +17,8 @@ p {
 
 .invitation-form,
 .invitation-code,
-.invitation-row {
+.invitation-row,
+.former-member-row {
   display: grid;
   gap: 12px;
   padding: 16px;
@@ -41,14 +42,16 @@ p {
 }
 
 .invite-actions,
-.invite-list-heading {
+.invite-list-heading,
+.former-list-heading {
   display: flex;
   gap: 10px;
   flex-wrap: wrap;
   align-items: center;
 }
 
-.invite-list-heading {
+.invite-list-heading,
+.former-list-heading {
   justify-content: space-between;
   margin-bottom: 12px;
 }
@@ -135,4 +138,24 @@ p {
 
 .field-error {
   color: var(--rh-error);
+}
+
+.former-member-panel {
+  margin: 12px 0;
+}
+
+.former-list-heading {
+  margin-top: 12px;
+}
+
+.former-member-row {
+  margin-top: 10px;
+}
+
+.former-member-row button {
+  justify-self: start;
+}
+
+.invite-back[aria-pressed="true"] {
+  background: var(--rh-selected);
 }

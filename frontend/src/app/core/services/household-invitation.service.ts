@@ -11,6 +11,13 @@ export interface HouseholdInvitationSummary {
   createdAtUtc: string;
   expiresAtUtc: string;
   status: 'Pending' | 'Accepted' | 'Revoked' | 'Expired';
+  isReinstatement?: boolean;
+}
+
+export interface FormerHouseholdMemberSummary {
+  userId: string;
+  displayName: string;
+  previousRole: 'Owner' | 'Administrator' | 'Member';
 }
 
 export interface CreateInvitationRequest {
@@ -36,6 +43,20 @@ export class HouseholdInvitationService {
   create(householdId: string, request: CreateInvitationRequest): Observable<CreatedInvitation> {
     return this.auth.refreshCsrfToken().pipe(
       switchMap(() => this.http.post<CreatedInvitation>(this.url(householdId), request))
+    );
+  }
+
+  listFormerMembers(householdId: string): Observable<FormerHouseholdMemberSummary[]> {
+    return this.http.get<FormerHouseholdMemberSummary[]>(`${this.url(householdId)}/former-members`);
+  }
+
+  createReinstatement(
+    householdId: string, userId: string, request: CreateInvitationRequest
+  ): Observable<CreatedInvitation> {
+    return this.auth.refreshCsrfToken().pipe(
+      switchMap(() => this.http.post<CreatedInvitation>(
+        `${this.url(householdId)}/reinstate/${encodeURIComponent(userId)}`, request
+      ))
     );
   }
 

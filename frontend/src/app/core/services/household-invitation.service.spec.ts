@@ -84,4 +84,34 @@ describe('HouseholdInvitationService', () => {
     http.expectOne('/api/auth/csrf').flush(null, { status: 403, statusText: 'Forbidden' });
     http.expectNone(url);
   });
+  it('lists eligible former members for the selected household', () => {
+    const member = { userId: 'former user', displayName: 'Example', previousRole: 'Member' };
+    service.listFormerMembers(householdId).subscribe(items => expect(items).toEqual([member]));
+    const request = http.expectOne(url + '/former-members');
+    expect(request.request.method).toBe('GET');
+    request.flush([member]);
+  });
+
+  it('refreshes CSRF and targets the encoded former member identifier', () => {
+    const body = { email: null, phoneNumber: '+12025550100', lifetimeHours: 48 };
+    const created = { invitation: { ...invitation, isReinstatement: true }, token: 'test-code' };
+    const targetUrl = url + '/reinstate/former%20user';
+    service.createReinstatement(householdId, 'former user', body)
+      .subscribe(item => expect(item).toEqual(created));
+    http.expectNone(targetUrl);
+    http.expectOne('/api/auth/csrf').flush(null);
+    const request = http.expectOne(targetUrl);
+    expect(request.request.method).toBe('POST');
+    expect(request.request.body).toEqual(body);
+    request.flush(created);
+  });
+
+  it('does not issue a reinstatement when CSRF fails', () => {
+    service.createReinstatement(householdId, 'former user', {
+      email: 'example@example.test', phoneNumber: null, lifetimeHours: 48
+    }).subscribe({ error: error => expect(error.status).toBe(403) });
+    http.expectOne('/api/auth/csrf').flush(null, { status: 403, statusText: 'Forbidden' });
+    http.expectNone(url + '/reinstate/former%20user');
+  });
+
 });

@@ -6,7 +6,7 @@
   @if (!accessDenied()) {
     @if (created(); as result) {
       <div class="invitation-code">
-        <h4>Invitation created</h4>
+        <h4>{{ result.invitation.isReinstatement ? 'Reinstatement invitation created' : 'Invitation created' }}</h4>
         <p>Share the private invitation link or code only with the intended recipient. Neither can be retrieved after you close this panel.</p>
         <label for="invitation-link">Invitation link</label>
         <input id="invitation-link" #invitationLink type="text"
@@ -27,9 +27,53 @@
       </div>
     }
 
+    <div class="former-member-panel">
+      <button type="button" class="secondary-button former-toggle"
+        (click)="toggleFormerMembers()" [disabled]="busy() || !!created()"
+        [attr.aria-expanded]="formerOpen()" aria-controls="former-member-list">
+        {{ formerOpen() ? 'Hide former members' : 'Former members' }}
+      </button>
+      <div id="former-member-list" [hidden]="!formerOpen()">
+        @if (formerOpen()) {
+          <div class="former-list-heading">
+            <h4>Former members</h4>
+            <button type="button" class="secondary-button former-refresh"
+              (click)="loadFormerMembers()" [disabled]="busy() || !!created()">Refresh</button>
+          </div>
+          @if (formerLoading()) {
+            <p role="status">Loading former members...</p>
+          } @else if (!formerFailed()) {
+            @for (member of formerMembers(); track member.userId) {
+              <article class="former-member-row">
+                <div class="invite-recipient">
+                  <strong>{{ member.displayName }}</strong>
+                  <span>Previous role: {{ member.previousRole }}</span>
+                </div>
+                <button type="button" class="secondary-button invite-back"
+                  (click)="beginReinstatement(member)"
+                  [attr.aria-pressed]="selectedFormer()?.userId === member.userId"
+                  [disabled]="busy() || listFailed() || !!created()">
+                  Invite back
+                </button>
+              </article>
+            } @empty {
+              <p>No eligible former members.</p>
+            }
+          }
+        }
+      </div>
+    </div>
+
     <form class="invitation-form" novalidate (submit)="$event.preventDefault(); create()">
-      <h4>Invite someone</h4>
-      <p>Enter an email, phone number, or both. The recipient must verify each contact you specify.</p>
+      @if (selectedFormer(); as member) {
+        <h4>Invite {{ member.displayName }} back</h4>
+        <p>Enter their known verified email, phone number, or both. They must accept using their existing account and will return as a Member.</p>
+        <button type="button" class="secondary-button cancel-reinstatement"
+          (click)="cancelReinstatement()" [disabled]="busy()">Cancel reinstatement</button>
+      } @else {
+        <h4>Invite someone</h4>
+        <p>Enter an email, phone number, or both. The recipient must verify each contact you specify.</p>
+      }
       <label for="invitation-email">Email address (optional)</label>
       <input id="invitation-email" type="email" [formControl]="email" maxlength="256"
         autocomplete="off" [readOnly]="busy() || !!created()" />
@@ -49,7 +93,7 @@
         <p class="field-error">Choose a whole number from 1 to 168 hours.</p>
       }
       <button type="submit" [disabled]="busy() || listFailed() || !!created() || !validRequest()">
-        {{ creating() ? 'Creating invitation...' : 'Create invitation' }}
+        {{ creating() ? 'Creating invitation...' : selectedFormer() ? 'Create reinstatement invitation' : 'Create invitation' }}
       </button>
     </form>
 
@@ -74,6 +118,7 @@
           <span class="invitation-status" [class.pending]="status(invitation) === 'Pending'">
             {{ status(invitation) }}
           </span>
+          @if (invitation.isReinstatement) { <p>Reinstatement invitation</p> }
           <p class="invite-expiration">Expires {{ invitation.expiresAtUtc | date:'medium' }}</p>
           @if (status(invitation) === 'Pending') {
             @if (confirmingId() === invitation.id) {

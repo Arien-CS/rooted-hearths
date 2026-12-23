@@ -11,6 +11,9 @@ describe('HouseholdInvitations', () => {
   const list = vi.fn();
   const create = vi.fn();
   const revoke = vi.fn();
+  const listFormerMembers = vi.fn();
+  const createReinstatement = vi.fn();
+  const former = { userId: 'former-user', displayName: 'Former example', previousRole: 'Administrator' };
   const navigateByUrl = vi.fn();
   const householdId = 'fictional-household';
   const pending: HouseholdInvitationSummary = {
@@ -26,13 +29,17 @@ describe('HouseholdInvitations', () => {
   beforeEach(async () => {
     list.mockReset().mockReturnValue(of([]));
     create.mockReset().mockReturnValue(of({ invitation: pending, token: code }));
+    listFormerMembers.mockReset().mockReturnValue(of([former]));
+    createReinstatement.mockReset().mockReturnValue(of({
+      invitation: { ...pending, isReinstatement: true }, token: code
+    }));
     revoke.mockReset().mockReturnValue(of(undefined));
     navigateByUrl.mockReset().mockResolvedValue(true);
 
     await TestBed.configureTestingModule({
       imports: [HouseholdInvitations],
       providers: [
-        { provide: HouseholdInvitationService, useValue: { list, create, revoke } },
+        { provide: HouseholdInvitationService, useValue: { list, create, revoke, listFormerMembers, createReinstatement } },
         { provide: Router, useValue: { navigateByUrl } }
       ]
     }).compileComponents();
@@ -202,4 +209,77 @@ describe('HouseholdInvitations', () => {
     submit();
     expect(create).toHaveBeenCalledTimes(2);
   });
+  it('only loads eligible former members when requested', () => {
+    expect(listFormerMembers).not.toHaveBeenCalled();
+    click('.former-toggle');
+    expect(listFormerMembers).toHaveBeenCalledOnce();
+    expect(listFormerMembers).toHaveBeenCalledWith(householdId);
+    const row = fixture.nativeElement.querySelector('.former-member-row');
+    expect(row.textContent).toContain('Former example');
+    expect(row.textContent).toContain('Previous role: Administrator');
+    expect(row.textContent).not.toContain(former.userId);
+    expect(row.textContent).not.toContain('@');
+  });
+
+  it('issues a targeted reinstatement with known contacts only', () => {
+    click('.former-toggle');
+    input('#invitation-email', 'unrelated@example.test');
+    click('.invite-back');
+    expect(fixture.nativeElement.querySelector('#invitation-email').value).toBe('');
+    expect(fixture.nativeElement.textContent).toContain('Invite Former example back');
+    expect(fixture.nativeElement.textContent).toContain('existing account');
+    submit();
+    expect(createReinstatement).not.toHaveBeenCalled();
+    input('#invitation-email', 'recipient@example.test');
+    input('#invitation-phone', '+12025550100');
+    submit();
+    expect(createReinstatement).toHaveBeenCalledWith(householdId, former.userId, {
+      email: 'recipient@example.test', phoneNumber: '+12025550100', lifetimeHours: 48
+    });
+    expect(create).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.querySelector('#invitation-code').value).toBe(code);
+    expect(fixture.nativeElement.textContent).toContain('Reinstatement invitation created');
+    expect(fixture.nativeElement.querySelector('.invitation-row').textContent)
+      .toContain('Reinstatement invitation');
+    submit();
+    expect(createReinstatement).toHaveBeenCalledTimes(1);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('clears the targeted draft before switching back to ordinary invitations', () => {
+    click('.former-toggle');
+    click('.invite-back');
+    input('#invitation-email', 'recipient@example.test');
+    click('.cancel-reinstatement');
+    expect(fixture.nativeElement.querySelector('#invitation-email').value).toBe('');
+    input('#invitation-email', 'new@example.test');
+    submit();
+    expect(createReinstatement).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledWith(householdId, {
+      email: 'new@example.test', phoneNumber: null, lifetimeHours: 48
+    });
+  });
+
+  it('clears former-member information if access is denied on refresh', () => {
+    click('.former-toggle');
+    click('.invite-back');
+    listFormerMembers.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 403 })));
+    click('.former-refresh');
+    expect(fixture.nativeElement.textContent).not.toContain('Former example');
+    expect(fixture.nativeElement.textContent).toContain('no longer have permission');
+    expect(fixture.nativeElement.querySelector('.invitation-form')).toBeNull();
+    expect(createReinstatement).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back to an ordinary invitation after a contact mismatch', () => {
+    click('.former-toggle');
+    click('.invite-back');
+    createReinstatement.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 400 })));
+    input('#invitation-email', 'wrong@example.test');
+    submit();
+    expect(fixture.nativeElement.textContent).toContain('Check their verified contact details');
+    expect(fixture.nativeElement.querySelector('#invitation-code')).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+  });
+
 });

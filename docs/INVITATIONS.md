@@ -100,4 +100,10 @@ invitation per removal event. Accepted reinstatement invitations record
 issuer, recipient, removal event and acceptance time as durable audit
 history. Older ordinary invitations and older reinstatement invitations
 cannot reverse a new revocation. The manager list and create APIs mark
-reinstatement invitations using isReinstatement. UI controls remain planned.
+reinstatement invitations using isReinstatement. The Manage invitations panel includes an
+on-demand Former members directory. Select Invite back, supply a known verified
+contact and create a targeted invitation using the existing one-time link and
+code workflow. Switching invitation targets clears contact drafts. Refresh the
+former-member and invitation lists after acceptance. The recipient signs in with
+the existing account and explicitly accepts the invitation; the UI distinguishes
+a membership conflict from a duplicate household name.
