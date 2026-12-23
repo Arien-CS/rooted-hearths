@@ -40,8 +40,9 @@ readiness. Complete security and verification alongside features.
 - [x] Event creation controls
 - [x] Event editing controls with stale-revision protection
 - [x] Event delete/restore controls
-- [ ] Day/week views and range-aware navigation — current increment
-- [ ] Accessible user/source colors
+- [x] Day/week views and range-aware navigation
+- [ ] Accessible per-event palette and persisted colors — current increment
+- [ ] Individual default colors and imported source colors
 - [ ] Recurrence, personal/shared visibility, ICS import/export and real-time synchronization
 - [ ] Grocery lists: multiple personal/shared lists, items, quantities, completion and restoration
 - [ ] Tasks: assignment, due dates, recurrence, completion, restoration

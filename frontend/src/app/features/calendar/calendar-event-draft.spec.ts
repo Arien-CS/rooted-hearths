@@ -11,7 +11,7 @@ describe('calendar event draft', () => {
     const result = prepareCalendarEvent(draft(), zone);
     expect(result.error).toBeNull();
     expect(result.request).toEqual({
-      title: 'Fictional event', description: null, location: null, isAllDay: false,
+      title: 'Fictional event', description: null, location: null, color: 'default', isAllDay: false,
       startsAtUtc: new Date(2027, 2, 14, 9).toISOString(),
       endsAtUtc: new Date(2027, 2, 14, 10).toISOString(),
       timeZoneId: zone, startDate: null, endDateExclusive: null, expectedRevision: null
@@ -23,7 +23,7 @@ describe('calendar event draft', () => {
       ...draft(), isAllDay: true, startDate: '2027-12-31', endDate: '2027-12-31'
     }, 'not-relevant-for-all-day');
     expect(result.request).toEqual({
-      title: 'Fictional event', description: null, location: null, isAllDay: true,
+      title: 'Fictional event', description: null, location: null, color: 'default', isAllDay: true,
       startsAtUtc: null, endsAtUtc: null, timeZoneId: null,
       startDate: '2027-12-31', endDateExclusive: '2028-01-01', expectedRevision: null
     });
@@ -62,7 +62,7 @@ describe('calendar event draft', () => {
   function savedEvent(overrides: Partial<CalendarEvent> = {}): CalendarEvent {
     return {
       id: 'event-1', householdId: 'household-1', title: 'Original event',
-      description: null, location: null, isAllDay: false,
+      description: null, location: null, color: 'sage', isAllDay: false,
       startsAtUtc: '2027-04-15T14:15:37.123456Z',
       endsAtUtc: '2027-04-15T15:30:18.654321Z', timeZoneId: 'America/Denver',
       startDate: null, endDateExclusive: null,
@@ -80,7 +80,7 @@ describe('calendar event draft', () => {
       String(local.getHours()).padStart(2, '0') + ':' + String(local.getMinutes()).padStart(2, '0'));
     const result = prepareCalendarEvent({ ...initial, title: 'Renamed' }, zone, event);
     expect(result.request).toEqual({
-      title: 'Renamed', description: null, location: null, isAllDay: false,
+      title: 'Renamed', description: null, location: null, color: 'sage', isAllDay: false,
       startsAtUtc: event.startsAtUtc, endsAtUtc: event.endsAtUtc,
       timeZoneId: event.timeZoneId, startDate: null, endDateExclusive: null, expectedRevision: 4
     });
@@ -124,6 +124,26 @@ describe('calendar event draft', () => {
     expect(draftFromEvent(savedEvent({ deletedAtUtc: '2027-01-01T00:00:00Z' }))).toBeNull();
     expect(draftFromEvent(savedEvent({ endsAtUtc: 'invalid' }))).toBeNull();
     expect(prepareCalendarEvent(draft(), zone, savedEvent({ revision: 0 })).request).toBeNull();
+  });
+
+
+  it('prefills a saved color and sends a color-only edit without modifying times', () => {
+    const event = savedEvent({ color: 'violet' });
+    const initial = draftFromEvent(event)!;
+    expect(initial.color).toBe('violet');
+    const result = prepareCalendarEvent({ ...initial, color: 'teal' }, zone, event);
+    expect(result.request).toMatchObject({
+      color: 'teal', expectedRevision: event.revision, startsAtUtc: event.startsAtUtc,
+      endsAtUtc: event.endsAtUtc, timeZoneId: event.timeZoneId
+    });
+  });
+
+  it('allows resetting to the theme default and rejects arbitrary colors', () => {
+    const event = savedEvent({ color: 'rose' });
+    const initial = draftFromEvent(event)!;
+    expect(prepareCalendarEvent({ ...initial, color: 'default' }, zone, event).request?.color).toBe('default');
+    expect(prepareCalendarEvent({ ...initial, color: '#ff0000' }, zone, event).request).toBeNull();
+    expect(prepareCalendarEvent({ ...draft(), color: 'teal' }, zone).request?.color).toBe('teal');
   });
 
 });

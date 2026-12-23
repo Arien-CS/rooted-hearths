@@ -6,7 +6,7 @@ namespace RootedHearths.Api.Calendar;
 public sealed record CalendarEventRequest(
     string? Title, string? Description, string? Location, bool IsAllDay,
     string? StartsAtUtc, string? EndsAtUtc, string? TimeZoneId,
-    string? StartDate, string? EndDateExclusive, long? ExpectedRevision);
+    string? StartDate, string? EndDateExclusive, long? ExpectedRevision, string? Color = null);
 
 public sealed record CalendarRevisionRequest(long ExpectedRevision);
 
@@ -15,7 +15,7 @@ public sealed record CalendarEventDto(
     bool IsAllDay, DateTimeOffset? StartsAtUtc, DateTimeOffset? EndsAtUtc,
     string? TimeZoneId, DateOnly? StartDate, DateOnly? EndDateExclusive,
     Guid CreatedByUserId, DateTimeOffset CreatedAtUtc, DateTimeOffset UpdatedAtUtc,
-    long Revision, DateTimeOffset? DeletedAtUtc);
+    long Revision, DateTimeOffset? DeletedAtUtc, string Color = CalendarEventColors.Default);
 
 public sealed record CalendarRange(
     DateTimeOffset StartsAtUtc, DateTimeOffset EndsAtUtc,
@@ -76,6 +76,11 @@ public static class CalendarValidation
         var title = request.Title?.Trim();
         var description = request.Description?.Trim();
         var location = request.Location?.Trim();
+        // Omitted/null colors preserve the existing value (or the new entity
+        // default), so older clients cannot accidentally reset a color.
+        var color = request.Color ?? item.Color;
+        if (!CalendarEventColors.IsAllowed(color))
+            return false;
         if (string.IsNullOrWhiteSpace(title) || title.Length > 160
             || description is { Length: > 4000 } || location is { Length: > 300 }
             || title.Contains('\0') || description?.Contains('\0') == true
@@ -112,6 +117,7 @@ public static class CalendarValidation
         item.Title = title;
         item.Description = string.IsNullOrEmpty(description) ? null : description;
         item.Location = string.IsNullOrEmpty(location) ? null : location;
+        item.Color = color;
         item.IsAllDay = request.IsAllDay;
         item.StartsAtUtc = startsAt;
         item.EndsAtUtc = endsAt;

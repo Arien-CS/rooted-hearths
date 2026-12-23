@@ -173,29 +173,43 @@ public class CalendarIntegrationTests
             await ExpectAsync(await SendAsync(member, HttpMethod.Post, url, Timed(), false), HttpStatusCode.BadRequest);
             await ExpectAsync(await SendAsync(member, HttpMethod.Post, url,
                 Timed() with { TimeZoneId = "Not/AZone" }), HttpStatusCode.BadRequest);
+            await ExpectAsync(await SendAsync(member, HttpMethod.Post, url,
+                Timed() with { Color = "#ff0000" }), HttpStatusCode.BadRequest);
             await ExpectAsync(await member.GetAsync(url), HttpStatusCode.BadRequest);
 
             var timed = await BodyAsync(await SendAsync(member, HttpMethod.Post, url, Timed()), HttpStatusCode.Created);
             Assert.Equal(fixture.Member.Id, timed.CreatedByUserId);
             Assert.Equal(fixture.HouseholdId, timed.HouseholdId);
             Assert.Equal(1L, timed.Revision);
+            Assert.Equal(CalendarEventColors.Default, timed.Color);
             var eventUrl = url + "/" + timed.Id;
 
             var allDay = await BodyAsync(await SendAsync(owner, HttpMethod.Post, url,
                 new CalendarEventRequest("Fictional all-day", null, null, true, null, null, null,
-                    "2027-03-14", "2027-03-15", null)), HttpStatusCode.Created);
+                    "2027-03-14", "2027-03-15", null, "rose")), HttpStatusCode.Created);
+            Assert.Equal("rose", allDay.Color);
+            // Bypassing the HTTP validator must still fail at the database.
+            await using (var scope = factory.Services.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+                var violation = await Assert.ThrowsAsync<PostgresException>(() =>
+                    db.CalendarEvents.Where(e => e.Id == allDay.Id)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(e => e.Color, "invalid")));
+                Assert.Equal(PostgresErrorCodes.CheckViolation, violation.SqlState);
+                Assert.Equal("ck_calendar_event_color", violation.ConstraintName);
+            }
             var boundary = await BodyAsync(await SendAsync(owner, HttpMethod.Post, url,
                 Timed() with { StartsAtUtc = "2027-03-15T05:00:00Z", EndsAtUtc = "2027-03-15T06:00:00Z" }),
                 HttpStatusCode.Created);
             var visible = await ListAsync(owner, url + Window);
             Assert.Contains(visible, e => e.Id == timed.Id);
-            Assert.Contains(visible, e => e.Id == allDay.Id);
+            Assert.Contains(visible, e => e.Id == allDay.Id && e.Color == "rose");
             Assert.DoesNotContain(visible, e => e.Id == boundary.Id);
 
             await ExpectAsync(await outsider.GetAsync(eventUrl), HttpStatusCode.NotFound);
             await ExpectAsync(await outsider.GetAsync(otherUrl + "/" + timed.Id), HttpStatusCode.NotFound);
             await ExpectAsync(await SendAsync(outsider, HttpMethod.Put, otherUrl + "/" + timed.Id,
-                Timed() with { ExpectedRevision = 1 }), HttpStatusCode.NotFound);
+                Timed() with { ExpectedRevision = 1, Color = "amber" }), HttpStatusCode.NotFound);
             await ExpectAsync(await SendAsync(outsider, HttpMethod.Post, eventUrl + "/delete",
                 new CalendarRevisionRequest(1)), HttpStatusCode.NotFound);
 
@@ -204,21 +218,26 @@ public class CalendarIntegrationTests
                 Timed() with { ExpectedRevision = 1 }, false), HttpStatusCode.BadRequest);
             await ExpectAsync(await SendAsync(member, HttpMethod.Post, eventUrl + "/delete",
                 new CalendarRevisionRequest(1), false), HttpStatusCode.BadRequest);
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Put, eventUrl,
+                Timed() with { Color = "invalid", ExpectedRevision = 1 }), HttpStatusCode.BadRequest);
             var edited = await BodyAsync(await SendAsync(owner, HttpMethod.Put, eventUrl,
-                Timed() with { Title = "Updated meeting", ExpectedRevision = 1 }), HttpStatusCode.OK);
+                Timed() with { Title = "Updated meeting", ExpectedRevision = 1, Color = "sage" }), HttpStatusCode.OK);
             Assert.Equal(2L, edited.Revision);
             Assert.Equal(fixture.Member.Id, edited.CreatedByUserId);
+            Assert.Equal("sage", edited.Color);
+            Assert.Equal("sage", (await BodyAsync(await member.GetAsync(eventUrl), HttpStatusCode.OK)).Color);
             await ExpectAsync(await SendAsync(member, HttpMethod.Put, eventUrl,
-                Timed() with { ExpectedRevision = 1 }), HttpStatusCode.Conflict);
+                Timed() with { ExpectedRevision = 1, Color = "amber" }), HttpStatusCode.Conflict);
             await ExpectAsync(await SendAsync(member, HttpMethod.Post, eventUrl + "/delete",
                 new CalendarRevisionRequest(1)), HttpStatusCode.Conflict);
             var deleted = await BodyAsync(await SendAsync(member, HttpMethod.Post, eventUrl + "/delete",
                 new CalendarRevisionRequest(2)), HttpStatusCode.OK);
             Assert.NotNull(deleted.DeletedAtUtc);
             Assert.Equal(3L, deleted.Revision);
+            Assert.Equal("sage", deleted.Color);
             await ExpectAsync(await owner.GetAsync(eventUrl), HttpStatusCode.NotFound);
             Assert.DoesNotContain(await ListAsync(owner, url + Window), e => e.Id == timed.Id);
-            Assert.Contains(await ListAsync(owner, url + Window + "&deleted=true"), e => e.Id == timed.Id);
+            Assert.Contains(await ListAsync(owner, url + Window + "&deleted=true"), e => e.Id == timed.Id && e.Color == "sage");
             await ExpectAsync(await SendAsync(outsider, HttpMethod.Post, eventUrl + "/restore",
                 new CalendarRevisionRequest(3)), HttpStatusCode.NotFound);
             await ExpectAsync(await SendAsync(owner, HttpMethod.Post, eventUrl + "/restore",
@@ -230,6 +249,7 @@ public class CalendarIntegrationTests
             Assert.Equal(4L, restored.Revision);
             Assert.Null(restored.DeletedAtUtc);
             Assert.Equal("Updated meeting", restored.Title);
+            Assert.Equal("sage", restored.Color);
 
             // Keep the authenticated cookie; changing the membership must still deny access.
             await using (var scope = factory.Services.CreateAsyncScope())
@@ -243,7 +263,7 @@ public class CalendarIntegrationTests
             await ExpectAsync(await member.GetAsync(url + Window), HttpStatusCode.NotFound);
             await ExpectAsync(await member.GetAsync(eventUrl), HttpStatusCode.NotFound);
             await ExpectAsync(await SendAsync(member, HttpMethod.Put, eventUrl,
-                Timed() with { ExpectedRevision = 4 }), HttpStatusCode.NotFound);
+                Timed() with { ExpectedRevision = 4, Color = "teal" }), HttpStatusCode.NotFound);
             await ExpectAsync(await SendAsync(member, HttpMethod.Post, url, Timed()), HttpStatusCode.NotFound);
 
             await using (var scope = factory.Services.CreateAsyncScope())

@@ -31,7 +31,7 @@ describe('CalendarPage', () => {
     const now = new Date();
     return {
       id: 'event-1', householdId: household.id, title: 'Fictional shared event',
-      description: 'Fictional description', location: 'Fictional location', isAllDay: true,
+      description: 'Fictional description', location: 'Fictional location', color: 'default', isAllDay: true,
       startsAtUtc: null, endsAtUtc: null, timeZoneId: null,
       startDate: localDateKey(now), endDateExclusive: localDateKey(nextDate(now)),
       createdByUserId: userId, createdAtUtc: now.toISOString(), updatedAtUtc: now.toISOString(),
@@ -840,6 +840,92 @@ describe('CalendarPage', () => {
     expect(list).toHaveBeenLastCalledWith(household.id, periodRange(new Date(targetDay + 'T12:00'), 'day'));
     expect(fixture.nativeElement.querySelector('.day-schedule .schedule-day').getAttribute('data-day')).toBe(targetDay);
     expect(fixture.nativeElement.textContent).toContain('Event updated.');
+  });
+
+
+  function selectColor(value: string): void {
+    const field = fixture.nativeElement.querySelector('#event-color') as HTMLSelectElement;
+    field.value = value;
+    field.dispatchEvent(new Event('change', { bubbles: true }));
+    fixture.detectChanges();
+  }
+
+  it('creates an event with a selected palette color and renders its color name and accent', () => {
+    render();
+    click('.create-event');
+    expect(fixture.nativeElement.querySelector('#event-color').value).toBe('default');
+    selectColor('rose');
+    expect(fixture.nativeElement.querySelector('#event-color').getAttribute('data-calendar-color')).toBe('rose');
+    click('#event-all-day');
+    setInput('#event-title', 'Rose event');
+    const saved = currentEvent({ color: 'rose', title: 'Rose event' });
+    create.mockReturnValue(of(saved));
+    list.mockReturnValue(of([saved]));
+    submitEvent();
+    expect(create).toHaveBeenCalledWith(household.id, expect.objectContaining({ color: 'rose' }));
+    const card = fixture.nativeElement.querySelector('.selected-day-events .calendar-event');
+    expect(card.getAttribute('data-calendar-color')).toBe('rose');
+    expect(card.querySelector('.event-color-label').textContent).toContain('Dusty rose');
+    expect(fixture.nativeElement.querySelector('.event-preview').getAttribute('data-calendar-color')).toBe('rose');
+  });
+
+  it('prefills the stored color and uses the existing revision for a color change', () => {
+    const original = currentEvent({ color: 'sage', revision: 3 });
+    list.mockReturnValue(of([original]));
+    render();
+    click('.edit-event');
+    expect(fixture.nativeElement.querySelector('#event-color').value).toBe('sage');
+    selectColor('teal');
+    const saved = { ...original, color: 'teal' as const, revision: 4 };
+    edit.mockReturnValue(of(saved));
+    list.mockReturnValue(of([saved]));
+    submitEvent();
+    expect(edit).toHaveBeenCalledWith(household.id, original.id, expect.objectContaining({
+      color: 'teal', expectedRevision: 3, startDate: original.startDate,
+      endDateExclusive: original.endDateExclusive
+    }));
+    expect(fixture.nativeElement.querySelector('.selected-day-events .event-color-label').textContent)
+      .toContain('Teal');
+  });
+
+  it('displays the same named event color in month, agenda, day, week and recovery views', () => {
+    list.mockReturnValue(of([currentEvent({ color: 'violet' })]));
+    render();
+    for (const selector of ['.selected-day-events', '.month-agenda', '.day-schedule', '.week-schedule']) {
+      if (selector === '.month-agenda') click('.agenda-view');
+      if (selector === '.day-schedule') click('.day-view');
+      if (selector === '.week-schedule') click('.week-view');
+      const card = fixture.nativeElement.querySelector(selector + ' .calendar-event');
+      expect(card.getAttribute('data-calendar-color')).toBe('violet');
+      expect(card.querySelector('.event-color-label').textContent).toContain('Violet');
+    }
+    list.mockReturnValue(of([deletedEvent({ color: 'violet' })]));
+    click('.deleted-events-toggle');
+    const recovered = fixture.nativeElement.querySelector('.deleted-event-list .calendar-event');
+    expect(recovered.getAttribute('data-calendar-color')).toBe('violet');
+    expect(recovered.querySelector('.event-color-label').textContent).toContain('Violet');
+  });
+
+  it('does not submit a color outside the palette', () => {
+    render();
+    click('.create-event');
+    setInput('#event-title', 'Invalid color');
+    selectColor('#ff0000');
+    submitEvent();
+    expect(create).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.textContent).toContain('Select a valid event color');
+  });
+
+
+  it('requires review when the save response does not confirm the requested color', () => {
+    render();
+    click('.edit-event');
+    selectColor('rose');
+    edit.mockReturnValue(of(currentEvent({ revision: 2, color: 'default' })));
+    submitEvent();
+    expect(fixture.nativeElement.textContent).toContain('save could not be confirmed');
+    expect(fixture.nativeElement.querySelector('.event-save').disabled).toBe(true);
+    expect(list).toHaveBeenCalledTimes(1);
   });
 
 });

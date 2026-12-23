@@ -10,6 +10,7 @@ import { HouseholdService, HouseholdSummary } from '../../core/services/househol
 import { CalendarEvent, CalendarEventRequest, CalendarService } from '../../core/services/calendar.service';
 import { CalendarEventEditor } from './calendar-event-editor';
 import { draftFromEvent } from './calendar-event-draft';
+import { calendarColor, calendarColorLabel } from '../../core/services/calendar-colors';
 import { canChangeDeletion, confirmsDeletionChange, matchesCalendarView } from './calendar-deletion';
 import type { CalendarDeletionAction } from './calendar-deletion';
 import {
@@ -73,6 +74,8 @@ export class CalendarPage {
   protected readonly monthLabel = computed(() => periodLabel(this.anchor(), 'month'));
   protected readonly dateLabel = computed(() => periodLabel(this.anchor(), this.period()));
   protected readonly weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  protected readonly colorKey = calendarColor;
+  protected readonly colorLabel = calendarColorLabel;
   protected readonly days = computed(() => periodDays(this.anchor(), this.period(), this.events()));
   protected readonly leadingBlanks = computed(() => Array.from({ length: this.month().getDay() }));
   protected readonly trailingBlanks = computed(() => Array.from({
@@ -276,6 +279,7 @@ export class CalendarPage {
         // date range after the server confirms the write.
         const day = this.requestDay(saved);
         if (saved.householdId !== current.id || saved.deletedAtUtc !== null || !day
+            || saved.color !== request.color
             || (target && (saved.id !== target.id || !Number.isSafeInteger(saved.revision) || saved.revision <= target.revision))) {
           this.markUncertain();
           return;
@@ -303,7 +307,7 @@ export class CalendarPage {
           this.reviewRequired.set(true);
           this.editorError.set('This event changed since you opened it. Review the calendar and reopen the event before editing again.');
         } else if (error.status === 400 || error.status === 422) {
-          this.editorError.set('The event details were rejected. Check the dates, times and title.');
+          this.editorError.set('The event details were rejected. Check the dates, times, title and color.');
         } else if (error.status === 429) {
           this.editorError.set('Too many requests. Wait a moment before trying again.');
         } else {

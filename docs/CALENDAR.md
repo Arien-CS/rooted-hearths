@@ -3,9 +3,10 @@
 ## Storage foundation
 
 The initial calendar is household-shared, with a separate event ID for each
-record. Personal visibility, recurrence, source metadata, colors and external
+record. Personal visibility, recurrence, source metadata, source defaults and external
 calendar subscriptions will be implemented explicitly in later increments.
-The calendar API, monthly/agenda views, event creation, editing, deletion and recovery are implemented. Day/week views are the current increment.
+The calendar API, day/week/month/agenda views and event creation, editing, deletion
+and recovery are implemented. Per-event colors are the current increment.
 
 - A timed event stores UTC start/end instants and its original IANA time-zone
   identifier. The API rejects unknown zones and normalizes incoming instants
@@ -202,3 +203,28 @@ A saturated monthly list can be narrowed to week or day. Recovery continues
 to use the scheduled month, and closing recovery returns to the previous
 calendar view anchored on the selected date. Successful creation/editing
 in day/week keeps the view and selects the event's start day.
+
+
+## Event colors
+
+Events store a named palette key, not a CSS string: `default`, `blue`,
+`sage`, `rose`, `amber`, `violet`, or `teal`. The database migration
+adds a required, length-limited color column with the existing theme accent
+as its semantic default (`default`); existing events retain all other data.
+A database check constraint and API validation reject unknown keys.
+
+Create and edit accept an optional `color` field and include it in all
+event responses. An omitted or null value preserves the existing color
+(or the new-event default); explicitly specifying `default` resets it.
+Color changes use the same household authorization, CSRF protection and
+revision checks as other details. Delete and restore retain the color.
+The editor offers named choices; display uses allowlisted CSS tokens,
+readable theme text, a colored accent and a written color label on full
+event cards. The month grid uses the accent on previews (compact mobile
+counts remain unchanged). Unknown or missing response colors display
+with the theme default.
+
+User-specific and external-calendar default color preferences are separate
+future work; custom themes may remap swatch tokens without rewriting
+event records. Generate and review the additive `AddCalendarEventColors`
+migration before applying it to the development database.

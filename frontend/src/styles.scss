@@ -20,6 +20,12 @@
   --rh-danger: #a63941;
   --rh-danger-hover: #8f2934;
   --rh-on-danger: #ffffff;
+  --rh-calendar-blue: #2b5f88;
+  --rh-calendar-sage: #477a62;
+  --rh-calendar-rose: #a24670;
+  --rh-calendar-amber: #99631c;
+  --rh-calendar-violet: #7654a8;
+  --rh-calendar-teal: #1a777b;
   --rh-radius: 20px;
   --rh-shadow: rgb(6 22 38 / 26%);
 
@@ -117,3 +123,13 @@ button:focus-visible {
     transition: none !important;
   }
 }
+
+/* Semantic event palettes are accents, not text or card backgrounds.
+   Future themes can remap these tokens without changing stored events. */
+[data-calendar-color] { --rh-calendar-color: var(--rh-accent); }
+[data-calendar-color="blue"] { --rh-calendar-color: var(--rh-calendar-blue); }
+[data-calendar-color="sage"] { --rh-calendar-color: var(--rh-calendar-sage); }
+[data-calendar-color="rose"] { --rh-calendar-color: var(--rh-calendar-rose); }
+[data-calendar-color="amber"] { --rh-calendar-color: var(--rh-calendar-amber); }
+[data-calendar-color="violet"] { --rh-calendar-color: var(--rh-calendar-violet); }
+[data-calendar-color="teal"] { --rh-calendar-color: var(--rh-calendar-teal); }

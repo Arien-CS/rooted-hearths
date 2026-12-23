@@ -5,7 +5,7 @@ describe('calendar deletion state', () => {
   const deletedAt = '2027-01-01T00:00:00Z';
   const original: CalendarEvent = {
     id: 'fictional-event', householdId: 'home-1', title: 'Fictional event',
-    description: null, location: null, isAllDay: true,
+    description: null, location: null, color: 'sage', isAllDay: true,
     startsAtUtc: null, endsAtUtc: null, timeZoneId: null,
     startDate: '2027-01-05', endDateExclusive: '2027-01-06',
     createdByUserId: 'example-user', createdAtUtc: deletedAt, updatedAtUtc: deletedAt,

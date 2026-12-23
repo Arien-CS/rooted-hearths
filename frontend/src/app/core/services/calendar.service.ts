@@ -2,6 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, switchMap } from 'rxjs';
 import { AuthService } from './auth.service';
+import type { CalendarColor } from './calendar-colors';
 
 export interface CalendarEvent {
   id: string;
@@ -9,6 +10,7 @@ export interface CalendarEvent {
   title: string;
   description: string | null;
   location: string | null;
+  color: CalendarColor;
   isAllDay: boolean;
   startsAtUtc: string | null;
   endsAtUtc: string | null;
@@ -33,6 +35,7 @@ export interface CalendarEventRequest {
   title: string;
   description: string | null;
   location: string | null;
+  color: CalendarColor;
   isAllDay: boolean;
   startsAtUtc: string | null;
   endsAtUtc: string | null;

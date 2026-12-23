@@ -168,7 +168,7 @@
 .event-preview {
   background: var(--rh-subtle);
   color: var(--rh-text);
-  border-left: 3px solid var(--rh-accent);
+  border-left: 3px solid var(--rh-calendar-color, var(--rh-accent));
   border-radius: 3px;
   font-size: .72rem;
   padding: 3px 4px;
@@ -206,7 +206,7 @@
   background: var(--rh-input);
   border-radius: 10px;
   border: 1px solid var(--rh-card-border);
-  border-left: 4px solid var(--rh-accent);
+  border-left: 4px solid var(--rh-calendar-color, var(--rh-accent));
   padding: 14px;
   display: grid;
   gap: 5px;
@@ -269,7 +269,7 @@
 }
 
 .deleted-event {
-  border-left-color: var(--rh-muted);
+  border-left-color: var(--rh-calendar-color, var(--rh-muted));
 }
 
 .all-day-event {
@@ -522,4 +522,29 @@
   .view-toggle {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+.event-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.event-color-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: .75rem;
+  color: var(--rh-muted);
+}
+
+.event-color-label::before {
+  content: '';
+  width: 10px;
+  height: 10px;
+  flex: 0 0 10px;
+  border-radius: 50%;
+  border: 1px solid var(--rh-border);
+  background: var(--rh-calendar-color, var(--rh-accent));
 }

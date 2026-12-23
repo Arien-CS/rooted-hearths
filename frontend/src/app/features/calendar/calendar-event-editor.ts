@@ -2,6 +2,7 @@ import { Component, ElementRef, OnInit, afterNextRender, input, output, signal, 
 import { FormControl, FormGroup, ReactiveFormsModule } from '@angular/forms';
 import type { CalendarEvent, CalendarEventRequest } from '../../core/services/calendar.service';
 import { draftFromEvent, newEventDraft, prepareCalendarEvent } from './calendar-event-draft';
+import { CALENDAR_COLORS, calendarColor } from '../../core/services/calendar-colors';
 
 @Component({
   selector: 'app-calendar-event-editor',
@@ -20,11 +21,14 @@ export class CalendarEventEditor implements OnInit {
   readonly cancel = output<void>();
 
   protected readonly validationError = signal('');
+  protected readonly colors = CALENDAR_COLORS;
+  protected readonly colorKey = calendarColor;
   private readonly titleField = viewChild<ElementRef<HTMLInputElement>>('titleField');
   protected readonly form = new FormGroup({
     title: new FormControl('', { nonNullable: true }),
     location: new FormControl('', { nonNullable: true }),
     description: new FormControl('', { nonNullable: true }),
+    color: new FormControl('default', { nonNullable: true }),
     isAllDay: new FormControl(false, { nonNullable: true }),
     startDate: new FormControl('', { nonNullable: true }),
     endDate: new FormControl('', { nonNullable: true }),

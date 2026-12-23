@@ -38,8 +38,12 @@
     }
   </ng-template>
   <ng-template #scheduleEvent let-event let-dayKey="dayKey">
-    <article class="calendar-event" [class.all-day-event]="event.isAllDay">
-      <p class="event-time">{{ timeLabel(event, dayKey) }}</p>
+    <article class="calendar-event" [class.all-day-event]="event.isAllDay"
+      [attr.data-calendar-color]="colorKey(event.color)">
+      <div class="event-meta">
+        <p class="event-time">{{ timeLabel(event, dayKey) }}</p>
+        <span class="event-color-label">{{ colorLabel(event.color) }}</span>
+      </div>
       <h5>{{ event.title }}</h5>
       @if (event.location) { <p class="event-location">{{ event.location }}</p> }
       @if (event.description) { <p class="event-description">{{ event.description }}</p> }
@@ -131,8 +135,12 @@
       @if (recoveryOpen()) {
         <section class="event-list deleted-event-list" aria-label="Recoverable events">
           @for (event of agenda(); track event.id) {
-            <article class="calendar-event deleted-event" [class.all-day-event]="event.isAllDay">
-              <p class="event-time">{{ timeLabel(event) }}</p>
+            <article class="calendar-event deleted-event" [class.all-day-event]="event.isAllDay"
+              [attr.data-calendar-color]="colorKey(event.color)">
+              <div class="event-meta">
+                <p class="event-time">{{ timeLabel(event) }}</p>
+                <span class="event-color-label">{{ colorLabel(event.color) }}</span>
+              </div>
               <h4>{{ event.title }}</h4>
               @if (event.location) { <p class="event-location">{{ event.location }}</p> }
               @if (event.description) { <p class="event-description">{{ event.description }}</p> }
@@ -167,7 +175,8 @@
                 }
               </span>
               @for (event of day.events.slice(0, 2); track event.id) {
-                <span class="event-preview" [class.all-day-preview]="event.isAllDay" aria-hidden="true">
+                <span class="event-preview" [class.all-day-preview]="event.isAllDay"
+                  [attr.data-calendar-color]="colorKey(event.color)" aria-hidden="true">
                   {{ event.title }}
                 </span>
               }
@@ -185,8 +194,12 @@
           <section class="event-list selected-day-events" aria-labelledby="selected-day-title">
             <h3 id="selected-day-title">{{ day.label }}</h3>
             @for (event of day.events; track event.id) {
-              <article class="calendar-event" [class.all-day-event]="event.isAllDay">
-                <p class="event-time">{{ timeLabel(event, day.key) }}</p>
+              <article class="calendar-event" [class.all-day-event]="event.isAllDay"
+                [attr.data-calendar-color]="colorKey(event.color)">
+                <div class="event-meta">
+                  <p class="event-time">{{ timeLabel(event, day.key) }}</p>
+                  <span class="event-color-label">{{ colorLabel(event.color) }}</span>
+                </div>
                 <h4>{{ event.title }}</h4>
                 @if (event.location) { <p class="event-location">{{ event.location }}</p> }
                 @if (event.description) { <p class="event-description">{{ event.description }}</p> }
@@ -239,8 +252,12 @@
         <section class="event-list month-agenda" aria-labelledby="agenda-title">
           <h3 id="agenda-title">{{ monthLabel() }} agenda</h3>
           @for (event of agenda(); track event.id) {
-            <article class="calendar-event" [class.all-day-event]="event.isAllDay">
-              <p class="event-time">{{ timeLabel(event) }}</p>
+            <article class="calendar-event" [class.all-day-event]="event.isAllDay"
+              [attr.data-calendar-color]="colorKey(event.color)">
+              <div class="event-meta">
+                <p class="event-time">{{ timeLabel(event) }}</p>
+                <span class="event-color-label">{{ colorLabel(event.color) }}</span>
+              </div>
               <h4>{{ event.title }}</h4>
               @if (event.location) { <p class="event-location">{{ event.location }}</p> }
               @if (event.description) { <p class="event-description">{{ event.description }}</p> }

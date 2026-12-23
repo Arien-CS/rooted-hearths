@@ -25,7 +25,8 @@ fieldset {
 }
 
 input,
-textarea {
+textarea,
+select {
   min-width: 0;
   max-width: 100%;
 }
@@ -42,7 +43,20 @@ textarea {
   outline-color: var(--rh-focus);
 }
 
-textarea:focus-visible {
+select {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  font: inherit;
+  color: var(--rh-text);
+  background: var(--rh-input);
+  border: 1px solid var(--rh-border);
+  border-left: 6px solid var(--rh-calendar-color, var(--rh-accent));
+  border-radius: 10px;
+}
+
+textarea:focus-visible,
+select:focus-visible {
   outline: 3px solid var(--rh-focus);
   outline-offset: 3px;
 }

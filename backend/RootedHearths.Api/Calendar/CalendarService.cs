@@ -152,5 +152,5 @@ public sealed class CalendarService(RootedHearthsDbContext database, TimeProvide
         item.Id, item.HouseholdId, item.Title, item.Description, item.Location,
         item.IsAllDay, item.StartsAtUtc, item.EndsAtUtc, item.TimeZoneId,
         item.StartDate, item.EndDateExclusive, item.CreatedByUserId,
-        item.CreatedAtUtc, item.UpdatedAtUtc, item.Revision, item.DeletedAtUtc);
+        item.CreatedAtUtc, item.UpdatedAtUtc, item.Revision, item.DeletedAtUtc, item.Color);
 }

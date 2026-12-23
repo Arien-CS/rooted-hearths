@@ -78,4 +78,48 @@ public class CalendarValidationTests
         Assert.Null(CalendarValidation.ParseRange("2027-03-01T06:00:00Z",
             "2027-04-01T05:00:00Z", "2027-04-01", "2027-03-01"));
     }
+
+    [Theory]
+    [InlineData("default")]
+    [InlineData("blue")]
+    [InlineData("sage")]
+    [InlineData("rose")]
+    [InlineData("amber")]
+    [InlineData("violet")]
+    [InlineData("teal")]
+    public void CalendarColor_AllowedKeysArePersisted(string color)
+    {
+        var item = new CalendarEvent();
+        Assert.True(CalendarValidation.TryApply(item, Timed() with { Color = color }));
+        Assert.Equal(color, item.Color);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("Sage")]
+    [InlineData(" rose ")]
+    [InlineData("#ff0000")]
+    [InlineData("url(example.test)")]
+    [InlineData("unknown")]
+    public void CalendarColor_InvalidKeysAreRejectedBeforeChangingEvent(string color)
+    {
+        var item = new CalendarEvent { Title = "Original", Color = "teal" };
+        Assert.False(CalendarValidation.TryApply(item, Timed() with { Color = color }));
+        Assert.Equal("Original", item.Title);
+        Assert.Equal("teal", item.Color);
+    }
+
+    [Fact]
+    public void CalendarColor_OmittedPreservesDefaultOrExistingValueAndExplicitDefaultResets()
+    {
+        var item = new CalendarEvent();
+        Assert.True(CalendarValidation.TryApply(item, Timed()));
+        Assert.Equal(CalendarEventColors.Default, item.Color);
+        Assert.True(CalendarValidation.TryApply(item, Timed() with { Color = "sage" }));
+        Assert.True(CalendarValidation.TryApply(item, Timed() with { Title = "Edited by older client" }));
+        Assert.Equal("sage", item.Color);
+        Assert.True(CalendarValidation.TryApply(item, Timed() with { Color = CalendarEventColors.Default }));
+        Assert.Equal(CalendarEventColors.Default, item.Color);
+    }
+
 }

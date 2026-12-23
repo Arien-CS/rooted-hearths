@@ -159,6 +159,14 @@ namespace RootedHearths.Api.Data.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<string>("Color")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("default")
+                        .HasColumnName("color");
+
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at_utc");
@@ -245,6 +253,8 @@ namespace RootedHearths.Api.Data.Migrations
 
                     b.ToTable("calendar_events", null, t =>
                         {
+                            t.HasCheckConstraint("ck_calendar_event_color", "color IN ('default', 'blue', 'sage', 'rose', 'amber', 'violet', 'teal')");
+
                             t.HasCheckConstraint("ck_calendar_event_deletion", "(deleted_at_utc IS NULL AND deleted_by_user_id IS NULL)\r\nOR (deleted_at_utc IS NOT NULL AND deleted_by_user_id IS NOT NULL\r\n    AND deleted_at_utc >= created_at_utc\r\n    AND deleted_at_utc <= updated_at_utc)");
 
                             t.HasCheckConstraint("ck_calendar_event_revision", "revision >= 1");

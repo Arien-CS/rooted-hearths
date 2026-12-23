@@ -5,6 +5,14 @@
       <label for="event-title">Title</label>
       <input #titleField id="event-title" type="text" formControlName="title" maxlength="160" required />
 
+      <label for="event-color">Event color</label>
+      <select id="event-color" formControlName="color"
+        [attr.data-calendar-color]="colorKey(form.controls.color.value)">
+        @for (color of colors; track color.value) {
+          <option [value]="color.value">{{ color.label }}</option>
+        }
+      </select>
+
       <label class="all-day-option">
         <input id="event-all-day" type="checkbox" formControlName="isAllDay" />
         All-day event

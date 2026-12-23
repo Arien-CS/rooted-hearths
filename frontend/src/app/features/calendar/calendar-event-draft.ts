@@ -1,9 +1,11 @@
 import type { CalendarEvent, CalendarEventRequest } from '../../core/services/calendar.service';
+import { calendarColor, isCalendarColor } from '../../core/services/calendar-colors';
 
 export interface CalendarEventDraft {
   title: string;
   description: string;
   location: string;
+  color: string;
   isAllDay: boolean;
   startDate: string;
   endDate: string;
@@ -65,7 +67,7 @@ export function resolveCalendarTime(day: string, time: string): Date | null {
 
 export function newEventDraft(day: string): CalendarEventDraft {
   return {
-    title: '', description: '', location: '', isAllDay: false,
+    title: '', description: '', location: '', color: 'default', isAllDay: false,
     startDate: day, endDate: day, startTime: '09:00', endTime: '10:00'
   };
 }
@@ -78,7 +80,7 @@ export function draftFromEvent(event: CalendarEvent): CalendarEventDraft | null 
   }
   const common = {
     title: event.title, description: event.description ?? '', location: event.location ?? '',
-    isAllDay: event.isAllDay
+    color: calendarColor(event.color), isAllDay: event.isAllDay
   };
   if (event.isAllDay) {
     const first = civilDate(event.startDate ?? '');
@@ -119,6 +121,8 @@ export function prepareCalendarEvent(
   const initial = original ? draftFromEvent(original) : null;
   if (original && !initial) return fail('This event cannot be edited. Refresh the calendar.');
 
+  if (!isCalendarColor(draft.color)) return fail('Select a valid event color.');
+
   const first = civilDate(draft.startDate);
   const last = civilDate(draft.endDate);
   if (!first || !last || last < first) {
@@ -127,7 +131,7 @@ export function prepareCalendarEvent(
 
   const common = {
     title, description: description || null, location: location || null,
-    isAllDay: draft.isAllDay, expectedRevision: original?.revision ?? null
+    color: draft.color, isAllDay: draft.isAllDay, expectedRevision: original?.revision ?? null
   };
 
   if (draft.isAllDay) {
