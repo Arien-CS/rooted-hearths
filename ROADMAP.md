@@ -1,35 +1,50 @@
 # Roadmap
 
-The following are planned, not implemented. Complete security and verification alongside features rather than postponing them until release.
+Status reflects the household-management milestone merged into main. Checked
+items are implemented and locally exercised; remaining work is listed in
+priority order. A checked development feature is not a claim of production
+readiness. Complete security and verification alongside features.
 
 ## v1.0 — core platform (initial usable release)
 ### 0. Project governance
-- [ ] Review AGENTS.md and AI-USAGE.md
-- [ ] Create public repository, approve license, milestones and issues; owner controls commits
+- [x] Review AGENTS.md and AI-USAGE.md
+- [x] Create repository, document AI usage and owner-controlled commits
+- [ ] Finalize license, milestones and issues
 ### 1. Foundation
-- [ ] Angular frontend and ASP.NET Core backend; modular monolith
-- [ ] PostgreSQL, EF Core migrations, Docker Compose, CI and test infrastructure
-- [ ] Establish secrets policy, threat model and development/production separation
+- [x] Angular frontend and ASP.NET Core backend; modular monolith
+- [x] PostgreSQL, EF Core migrations, CI, CodeQL, Dependabot and test infrastructure
+- [ ] Docker Compose and production packaging
+- [x] Document secrets policy and separate development/test database configuration
+- [ ] Complete threat model and production environment review
 ### 2. Accounts and households
-- [ ] Invite-only registration, secure sessions, password hashing, MFA and recovery
-- [ ] Household creation, invitations, membership, roles and switching
-- [ ] Personal and shared records; authorization, rate limiting and audit logs
+- [x] Invite-only registration, secure sessions and password hashing
+- [x] Verified email/phone contacts, verification rate limits and audit events
+- [x] Household creation, switching, rename and duplicate-name prevention
+- [x] Household soft deletion and restoration
+- [x] Invitations, member directory, roles, removal, departure and reinstatement
+- [ ] Production contact verification delivery, account recovery and MFA
+- [ ] Generalize personal/shared record authorization, rate limiting and audit coverage
 ### 3. Shared infrastructure
 - [ ] SignalR collaboration, edit concurrency handling and reconnect recovery
-- [ ] Device time zone display; preserve recurrence time zones and all-day dates
+- [ ] Device time zone display; preserve recurrence time zones and all-day dates (calendar storage foundation in progress)
 - [ ] Soft deletion, restore, permanent deletion and configurable retention
 - [ ] Import/export infrastructure; notification and future authorized AI action interfaces
 ### 4. Layout foundations
 - [ ] Module/widget registry, responsive grid, versioned layout preferences and theme tokens
 - [ ] Independent user arrangements, defaults, reset and migration paths
 ### 5. Everyday features
-- [ ] Calendar: daily/weekly/monthly grid and agenda, create/edit/delete/restore, recurrence, personal/shared events, source colors, ICS import/export
+- [ ] Calendar storage foundation: household-bound timed/all-day events, time-zone metadata, revision and soft deletion — current increment
+- [ ] Calendar API: household authorization, validation, list/create/edit/delete/restore and audit
+- [ ] Calendar UI: monthly and agenda views, day/week views, device time zone, dashboard shortcut, accessible source colors
+- [ ] Recurrence, personal/shared visibility, ICS import/export and real-time synchronization
 - [ ] Grocery lists: multiple personal/shared lists, items, quantities, completion and restoration
 - [ ] Tasks: assignment, due dates, recurrence, completion, restoration
+- [x] Basic dashboard and household management navigation
 - [ ] Dashboard: upcoming schedule, shifts, groceries, tasks and quick-add
 ### 6. Personalization
 - [ ] Photo headers on major pages; private photo uploads, library, thumbnails, storage quotas, soft delete
 - [ ] Rotating photos, gentle fade, adjustable height/blur/overlay, on/off and individual preferences
+- [x] Initial navy-blue and cream theme with centralized tokens
 - [ ] Preset/custom colors, light/dark/system themes, accessible contrast and reduced motion
 - [ ] Bottom navigation, long-press rearrangement, pin/unpin, always-accessible All Features and search
 - [ ] Desktop sidebar, responsive dashboard, layout reset

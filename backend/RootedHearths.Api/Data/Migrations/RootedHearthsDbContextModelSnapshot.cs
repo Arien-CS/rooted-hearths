@@ -152,6 +152,111 @@ namespace RootedHearths.Api.Data.Migrations
                     b.ToTable("AspNetUserTokens", (string)null);
                 });
 
+            modelBuilder.Entity("RootedHearths.Api.Calendar.CalendarEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<Guid>("CreatedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by_user_id");
+
+                    b.Property<DateTimeOffset?>("DeletedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at_utc");
+
+                    b.Property<Guid?>("DeletedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("deleted_by_user_id");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)")
+                        .HasColumnName("description");
+
+                    b.Property<DateOnly?>("EndDateExclusive")
+                        .HasColumnType("date")
+                        .HasColumnName("end_date_exclusive");
+
+                    b.Property<DateTimeOffset?>("EndsAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("ends_at_utc");
+
+                    b.Property<Guid>("HouseholdId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("household_id");
+
+                    b.Property<bool>("IsAllDay")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_all_day");
+
+                    b.Property<string>("Location")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasColumnName("location");
+
+                    b.Property<long>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bigint")
+                        .HasColumnName("revision");
+
+                    b.Property<DateOnly?>("StartDate")
+                        .HasColumnType("date")
+                        .HasColumnName("start_date");
+
+                    b.Property<DateTimeOffset?>("StartsAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("starts_at_utc");
+
+                    b.Property<string>("TimeZoneId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("time_zone_id");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)")
+                        .HasColumnName("title");
+
+                    b.Property<DateTimeOffset>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at_utc");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("HouseholdId", "CreatedByUserId");
+
+                    b.HasIndex("HouseholdId", "DeletedByUserId");
+
+                    b.HasIndex("HouseholdId", "StartDate")
+                        .HasDatabaseName("IX_calendar_events_active_all_day")
+                        .HasFilter("deleted_at_utc IS NULL AND is_all_day");
+
+                    b.HasIndex("HouseholdId", "StartsAtUtc")
+                        .HasDatabaseName("IX_calendar_events_active_timed")
+                        .HasFilter("deleted_at_utc IS NULL AND NOT is_all_day");
+
+                    b.ToTable("calendar_events", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_calendar_event_deletion", "(deleted_at_utc IS NULL AND deleted_by_user_id IS NULL)\r\nOR (deleted_at_utc IS NOT NULL AND deleted_by_user_id IS NOT NULL\r\n    AND deleted_at_utc >= created_at_utc\r\n    AND deleted_at_utc <= updated_at_utc)");
+
+                            t.HasCheckConstraint("ck_calendar_event_revision", "revision >= 1");
+
+                            t.HasCheckConstraint("ck_calendar_event_time", "(NOT is_all_day\r\n    AND starts_at_utc IS NOT NULL AND ends_at_utc IS NOT NULL\r\n    AND ends_at_utc > starts_at_utc\r\n    AND time_zone_id IS NOT NULL AND time_zone_id ~ '[^[:space:]]'\r\n    AND start_date IS NULL AND end_date_exclusive IS NULL)\r\nOR\r\n(is_all_day\r\n    AND starts_at_utc IS NULL AND ends_at_utc IS NULL\r\n    AND time_zone_id IS NULL\r\n    AND start_date IS NOT NULL AND end_date_exclusive IS NOT NULL\r\n    AND end_date_exclusive > start_date)");
+
+                            t.HasCheckConstraint("ck_calendar_event_title", "title ~ '[^[:space:]]'");
+
+                            t.HasCheckConstraint("ck_calendar_event_update_time", "updated_at_utc >= created_at_utc");
+                        });
+                });
+
             modelBuilder.Entity("RootedHearths.Api.Households.Household", b =>
                 {
                     b.Property<Guid>("Id")
@@ -723,6 +828,28 @@ namespace RootedHearths.Api.Data.Migrations
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("RootedHearths.Api.Calendar.CalendarEvent", b =>
+                {
+                    b.HasOne("RootedHearths.Api.Households.Household", "Household")
+                        .WithMany()
+                        .HasForeignKey("HouseholdId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RootedHearths.Api.Households.HouseholdMembership", null)
+                        .WithMany()
+                        .HasForeignKey("HouseholdId", "CreatedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RootedHearths.Api.Households.HouseholdMembership", null)
+                        .WithMany()
+                        .HasForeignKey("HouseholdId", "DeletedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Household");
                 });
 
             modelBuilder.Entity("RootedHearths.Api.Households.HouseholdInvitation", b =>

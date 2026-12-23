@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
+using RootedHearths.Api.Calendar;
 using RootedHearths.Api.Households;
 using RootedHearths.Api.Identity;
 
@@ -37,10 +38,13 @@ public class RootedHearthsDbContext
 
     public DbSet<PendingRegistration> PendingRegistrations => Set<PendingRegistration>();
 
+    public DbSet<CalendarEvent> CalendarEvents => Set<CalendarEvent>();
+
     protected override void OnModelCreating(
         ModelBuilder builder)
     {
         base.OnModelCreating(builder);
+        builder.ApplyConfiguration(new CalendarEventConfiguration());
 
         builder.Entity<ApplicationUser>(entity =>
         {

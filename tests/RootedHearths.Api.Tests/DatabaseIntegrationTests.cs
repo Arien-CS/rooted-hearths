@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using RootedHearths.Api.Calendar;
 using RootedHearths.Api.Data;
 using RootedHearths.Api.Households;
 using RootedHearths.Api.Identity;
@@ -78,6 +79,9 @@ public class DatabaseIntegrationTests
 
         Assert.Contains(migrations, migration =>
             migration.EndsWith("_AddInvitationRegistration"));
+
+        Assert.Contains(migrations, migration =>
+            migration.EndsWith("_AddCalendarEvents"));
 
         Assert.Empty(
             await context.Database.GetPendingMigrationsAsync());
@@ -1235,4 +1239,148 @@ public async Task DeletingReferencedRecords_IsRejected(
         context.PendingRegistrations.Add(registration);
         await AssertInvitationConstraintAsync(context, PostgresErrorCodes.ForeignKeyViolation);
     }
+
+    private static CalendarEvent NewTimedCalendarEvent(Guid householdId, Guid userId)
+    {
+        var now = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        return new CalendarEvent
+        {
+            HouseholdId = householdId,
+            CreatedByUserId = userId,
+            Title = "Fictional appointment",
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now,
+            StartsAtUtc = new DateTimeOffset(2027, 3, 14, 7, 0, 0, TimeSpan.Zero),
+            EndsAtUtc = new DateTimeOffset(2027, 3, 14, 9, 0, 0, TimeSpan.Zero),
+            TimeZoneId = "America/Chicago"
+        };
+    }
+
+    [Fact]
+    public async Task CalendarEvents_PreserveTimedInstantsAndAllDayDates()
+    {
+        await using var context = await CreateContextAsync();
+        await using var transaction = await context.Database.BeginTransactionAsync();
+        var ids = await SeedMembershipAsync(context);
+        var timed = NewTimedCalendarEvent(ids.HouseholdId, ids.UserId);
+        var allDay = NewTimedCalendarEvent(ids.HouseholdId, ids.UserId);
+        allDay.IsAllDay = true;
+        allDay.StartsAtUtc = null;
+        allDay.EndsAtUtc = null;
+        allDay.TimeZoneId = null;
+        allDay.StartDate = new DateOnly(2027, 3, 14);
+        allDay.EndDateExclusive = new DateOnly(2027, 3, 15);
+
+        context.CalendarEvents.AddRange(timed, allDay);
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var storedTimed = await context.CalendarEvents.SingleAsync(item => item.Id == timed.Id);
+        var storedAllDay = await context.CalendarEvents.SingleAsync(item => item.Id == allDay.Id);
+        Assert.Equal(timed.StartsAtUtc, storedTimed.StartsAtUtc);
+        Assert.Equal(timed.EndsAtUtc, storedTimed.EndsAtUtc);
+        Assert.Equal("America/Chicago", storedTimed.TimeZoneId);
+        Assert.Equal(allDay.StartDate, storedAllDay.StartDate);
+        Assert.Equal(allDay.EndDateExclusive, storedAllDay.EndDateExclusive);
+        Assert.Null(storedAllDay.StartsAtUtc);
+        Assert.Equal(1L, storedTimed.Revision);
+    }
+
+    [Theory]
+    [InlineData("blank-title")]
+    [InlineData("missing-start")]
+    [InlineData("backward-time")]
+    [InlineData("missing-zone")]
+    [InlineData("mixed-time-and-date")]
+    [InlineData("missing-all-day-end")]
+    [InlineData("empty-all-day-range")]
+    [InlineData("invalid-revision")]
+    [InlineData("backward-update")]
+    [InlineData("missing-deletion-actor")]
+    [InlineData("missing-deletion-time")]
+    public async Task CalendarEvents_RejectInvalidState(string invalid)
+    {
+        await using var context = await CreateContextAsync();
+        await using var transaction = await context.Database.BeginTransactionAsync();
+        var ids = await SeedMembershipAsync(context);
+        var item = NewTimedCalendarEvent(ids.HouseholdId, ids.UserId);
+
+        switch (invalid)
+        {
+            case "blank-title": item.Title = "   "; break;
+            case "missing-start": item.StartsAtUtc = null; break;
+            case "backward-time": item.EndsAtUtc = item.StartsAtUtc; break;
+            case "missing-zone": item.TimeZoneId = null; break;
+            case "mixed-time-and-date": item.StartDate = new DateOnly(2027, 3, 14); break;
+            case "missing-all-day-end":
+            case "empty-all-day-range":
+                item.IsAllDay = true;
+                item.StartsAtUtc = null;
+                item.EndsAtUtc = null;
+                item.TimeZoneId = null;
+                item.StartDate = new DateOnly(2027, 3, 14);
+                item.EndDateExclusive = invalid == "empty-all-day-range" ? item.StartDate : null;
+                break;
+            case "invalid-revision": item.Revision = 0; break;
+            case "backward-update": item.UpdatedAtUtc = item.CreatedAtUtc.AddSeconds(-1); break;
+            case "missing-deletion-actor": item.DeletedAtUtc = item.CreatedAtUtc; break;
+            case "missing-deletion-time": item.DeletedByUserId = ids.UserId; break;
+            default: throw new ArgumentOutOfRangeException(nameof(invalid));
+        }
+
+        context.CalendarEvents.Add(item);
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+        Assert.Equal(PostgresErrorCodes.CheckViolation,
+            Assert.IsType<PostgresException>(exception.InnerException).SqlState);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CalendarEvents_RejectActorsFromDifferentHouseholds(bool wrongCreator)
+    {
+        await using var context = await CreateContextAsync();
+        await using var transaction = await context.Database.BeginTransactionAsync();
+        var first = await SeedMembershipAsync(context);
+        var second = await SeedMembershipAsync(context);
+        var item = NewTimedCalendarEvent(first.HouseholdId,
+            wrongCreator ? second.UserId : first.UserId);
+
+        if (!wrongCreator)
+        {
+            item.DeletedAtUtc = item.CreatedAtUtc;
+            item.DeletedByUserId = second.UserId;
+        }
+
+        context.CalendarEvents.Add(item);
+        var exception = await Assert.ThrowsAsync<DbUpdateException>(() => context.SaveChangesAsync());
+        Assert.Equal(PostgresErrorCodes.ForeignKeyViolation,
+            Assert.IsType<PostgresException>(exception.InnerException).SqlState);
+    }
+
+    [Fact]
+    public async Task CalendarEvents_SoftDeletionPreservesOriginalRecordAndRevision()
+    {
+        await using var context = await CreateContextAsync();
+        await using var transaction = await context.Database.BeginTransactionAsync();
+        var ids = await SeedMembershipAsync(context);
+        var item = NewTimedCalendarEvent(ids.HouseholdId, ids.UserId);
+        context.CalendarEvents.Add(item);
+        await context.SaveChangesAsync();
+
+        item.UpdatedAtUtc = item.CreatedAtUtc.AddMinutes(1);
+        item.DeletedAtUtc = item.UpdatedAtUtc;
+        item.DeletedByUserId = ids.UserId;
+        item.Revision++;
+        await context.SaveChangesAsync();
+        context.ChangeTracker.Clear();
+
+        var stored = await context.CalendarEvents.SingleAsync(e => e.Id == item.Id);
+        Assert.Equal(item.CreatedAtUtc, stored.CreatedAtUtc);
+        Assert.Equal(item.Title, stored.Title);
+        Assert.Equal(item.DeletedAtUtc, stored.DeletedAtUtc);
+        Assert.Equal(ids.UserId, stored.DeletedByUserId);
+        Assert.Equal(2L, stored.Revision);
+    }
+
 }
