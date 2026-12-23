@@ -23,6 +23,8 @@ describe('CalendarPage', () => {
   const list = vi.fn();
   const create = vi.fn();
   const edit = vi.fn();
+  const deleteEvent = vi.fn();
+  const restoreEvent = vi.fn();
   const navigateByUrl = vi.fn();
 
   function currentEvent(overrides: Partial<CalendarEvent> = {}): CalendarEvent {
@@ -37,6 +39,12 @@ describe('CalendarPage', () => {
     };
   }
 
+  function deletedEvent(overrides: Partial<CalendarEvent> = {}): CalendarEvent {
+    return currentEvent({
+      title: 'Recoverable event', revision: 2, deletedAtUtc: new Date().toISOString(), ...overrides
+    });
+  }
+
   beforeEach(async () => {
     vi.resetAllMocks();
     getSession.mockReturnValue(of({ userId }));
@@ -45,6 +53,8 @@ describe('CalendarPage', () => {
     list.mockReturnValue(of([currentEvent()]));
     create.mockReturnValue(of(currentEvent()));
     edit.mockReturnValue(of(currentEvent({ revision: 2 })));
+    deleteEvent.mockReturnValue(of(deletedEvent()));
+    restoreEvent.mockReturnValue(of(currentEvent({ revision: 3 })));
     navigateByUrl.mockResolvedValue(true);
     await TestBed.configureTestingModule({
       imports: [CalendarPage],
@@ -52,7 +62,7 @@ describe('CalendarPage', () => {
         { provide: AuthService, useValue: { getSession } },
         { provide: HouseholdService, useValue: { getHouseholds } },
         { provide: HouseholdSelectionService, useValue: { getSelection, saveSelection, clearSelection } },
-        { provide: CalendarService, useValue: { list, create, edit } },
+        { provide: CalendarService, useValue: { list, create, edit, delete: deleteEvent, restore: restoreEvent } },
         { provide: Router, useValue: { navigateByUrl } }
       ]
     }).compileComponents();
@@ -464,6 +474,211 @@ describe('CalendarPage', () => {
     expect(fixture.nativeElement.querySelector('app-calendar-event-editor')).toBeNull();
     expect(fixture.nativeElement.querySelector('.month-grid')).toBeNull();
     expect(clearSelection).toHaveBeenCalledWith(userId);
+  });
+
+
+  it('confirms deletion and reloads the active month without showing the deleted event', () => {
+    render();
+    click('.selected-day-events .delete-event');
+    expect(deleteEvent).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.textContent).toContain('everyone in the household');
+    expect(fixture.nativeElement.querySelector('.calendar-refresh').disabled).toBe(true);
+    const pending = new Subject<CalendarEvent>();
+    deleteEvent.mockReturnValue(pending);
+    click('.confirm-deletion-change');
+    click('.confirm-deletion-change');
+    expect(deleteEvent).toHaveBeenCalledTimes(1);
+    expect(deleteEvent).toHaveBeenCalledWith(household.id, 'event-1', 1);
+    expect(fixture.nativeElement.querySelector('.cancel-deletion-change').disabled).toBe(true);
+    list.mockReturnValue(of([]));
+    pending.next(deletedEvent());
+    pending.complete();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Event deleted.');
+    expect(fixture.nativeElement.textContent).not.toContain('Fictional shared event');
+    expect(fixture.nativeElement.querySelector('.event-confirmation')).toBeNull();
+    expect(list).toHaveBeenLastCalledWith(household.id, monthRange(new Date()));
+  });
+
+  it('cancels a deletion from the agenda without modifying any event', () => {
+    render();
+    click('.agenda-view');
+    click('.month-agenda .delete-event');
+    click('.cancel-deletion-change');
+    expect(deleteEvent).not.toHaveBeenCalled();
+    expect(restoreEvent).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.querySelector('.event-confirmation')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.month-agenda .delete-event')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('.month-next').disabled).toBe(false);
+  });
+
+  it('queries deleted events only and restores an item with its post-deletion revision', () => {
+    render();
+    click('.agenda-view');
+    const removed = deletedEvent({ revision: 7 });
+    list.mockReturnValue(of([
+      removed, currentEvent({ id: 'active', title: 'Unexpected active event' }),
+      deletedEvent({ id: 'foreign', householdId: other.id, title: 'Other household private deletion' })
+    ]));
+    click('.deleted-events-toggle');
+    expect(list).toHaveBeenLastCalledWith(household.id, monthRange(new Date()), true);
+    expect(fixture.nativeElement.querySelector('.month-grid')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.month-agenda')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.create-event')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.edit-event')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.deleted-event-list').textContent).toContain(removed.title);
+    expect(fixture.nativeElement.textContent).not.toContain('Unexpected active event');
+    expect(fixture.nativeElement.textContent).not.toContain('Other household private deletion');
+    click('.restore-event');
+    expect(restoreEvent).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.textContent).toContain('Restore this event');
+    const restored = { ...removed, revision: 8, deletedAtUtc: null };
+    restoreEvent.mockReturnValue(of(restored));
+    list.mockReturnValue(of([]));
+    click('.confirm-deletion-change');
+    expect(restoreEvent).toHaveBeenCalledWith(household.id, removed.id, 7);
+    expect(list).toHaveBeenLastCalledWith(household.id, monthRange(new Date()), true);
+    expect(fixture.nativeElement.textContent).toContain('Event restored.');
+    expect(fixture.nativeElement.textContent).toContain('No deleted events scheduled in this month');
+    list.mockReturnValue(of([restored]));
+    click('.deleted-events-toggle');
+    expect(list).toHaveBeenLastCalledWith(household.id, monthRange(new Date()));
+    expect(fixture.nativeElement.querySelector('.month-agenda').textContent).toContain(removed.title);
+  });
+
+  it('uses event schedule month navigation in recovery and clears stale rows during fetches', () => {
+    render();
+    list.mockReturnValue(of([deletedEvent()]));
+    click('.deleted-events-toggle');
+    const pending = new Subject<CalendarEvent[]>();
+    list.mockReturnValue(pending);
+    click('.month-previous');
+    expect(list).toHaveBeenLastCalledWith(household.id, monthRange(shiftMonth(new Date(), -1)), true);
+    expect(fixture.nativeElement.textContent).not.toContain('Recoverable event');
+    expect(fixture.nativeElement.textContent).toContain('Loading deleted events');
+    expect(fixture.nativeElement.querySelector('.deleted-events-toggle').disabled).toBe(true);
+    pending.next([]);
+    pending.complete();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('No deleted events scheduled in this month');
+  });
+
+  it('does not show an empty recovery list when loading it fails', () => {
+    render();
+    list.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+    click('.deleted-events-toggle');
+    expect(fixture.nativeElement.textContent).toContain('Unable to load deleted events');
+    expect(fixture.nativeElement.textContent).not.toContain('No deleted events scheduled');
+    expect(fixture.nativeElement.textContent).not.toContain('Fictional shared event');
+    list.mockReturnValue(of([deletedEvent()]));
+    click('.calendar-refresh');
+    expect(list).toHaveBeenLastCalledWith(household.id, monthRange(new Date()), true);
+    expect(fixture.nativeElement.textContent).toContain('Recoverable event');
+  });
+
+  it('requires a fresh calendar snapshot and confirmation after a deletion revision conflict', () => {
+    render();
+    click('.delete-event');
+    deleteEvent.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 409 })));
+    click('.confirm-deletion-change');
+    expect(fixture.nativeElement.textContent).toContain('This event changed');
+    expect(fixture.nativeElement.querySelector('.delete-event')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.confirm-deletion-change')).toBeNull();
+    expect(deleteEvent).toHaveBeenCalledTimes(1);
+    const updated = currentEvent({ revision: 4, title: 'Another member changed the event' });
+    list.mockReturnValue(of([updated]));
+    click('.calendar-refresh');
+    expect(fixture.nativeElement.textContent).toContain(updated.title);
+    click('.delete-event');
+    expect(deleteEvent).toHaveBeenCalledTimes(1);
+    deleteEvent.mockReturnValue(of(deletedEvent({ revision: 5 })));
+    list.mockReturnValue(of([]));
+    click('.confirm-deletion-change');
+    expect(deleteEvent).toHaveBeenLastCalledWith(household.id, updated.id, 4);
+  });
+
+  it('clears the recovery list on unknown restore outcome and never retries automatically', () => {
+    render();
+    list.mockReturnValue(of([deletedEvent()]));
+    click('.deleted-events-toggle');
+    click('.restore-event');
+    restoreEvent.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 0 })));
+    click('.confirm-deletion-change');
+    expect(restoreEvent).toHaveBeenCalledTimes(1);
+    expect(fixture.nativeElement.textContent).toContain('change could not be confirmed');
+    expect(fixture.nativeElement.textContent).not.toContain('Recoverable event');
+    expect(fixture.nativeElement.querySelector('.restore-event')).toBeNull();
+    list.mockReturnValue(of([]));
+    click('.calendar-refresh');
+    expect(restoreEvent).toHaveBeenCalledTimes(1);
+    expect(list).toHaveBeenLastCalledWith(household.id, monthRange(new Date()), true);
+  });
+
+  it('rejects a successful HTTP response with a mismatched identity or deletion state', () => {
+    render();
+    click('.delete-event');
+    deleteEvent.mockReturnValue(of(deletedEvent({ householdId: other.id })));
+    click('.confirm-deletion-change');
+    expect(fixture.nativeElement.textContent).toContain('change could not be confirmed');
+    expect(fixture.nativeElement.textContent).not.toContain('Event deleted.');
+    expect(list).toHaveBeenCalledTimes(1);
+    click('.calendar-refresh');
+    click('.delete-event');
+    deleteEvent.mockReturnValue(of(currentEvent({ revision: 2 })));
+    click('.confirm-deletion-change');
+    expect(fixture.nativeElement.textContent).toContain('change could not be confirmed');
+    expect(fixture.nativeElement.textContent).not.toContain('Event deleted.');
+  });
+
+  it('keeps the confirmation available after a known rate limit without automatic retries', () => {
+    render();
+    click('.delete-event');
+    deleteEvent.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 429 })));
+    click('.confirm-deletion-change');
+    expect(fixture.nativeElement.textContent).toContain('Too many requests');
+    expect(fixture.nativeElement.querySelector('.confirm-deletion-change').disabled).toBe(false);
+    expect(deleteEvent).toHaveBeenCalledTimes(1);
+    click('.cancel-deletion-change');
+    expect(fixture.nativeElement.querySelector('.event-confirmation')).toBeNull();
+  });
+
+  it('clears private recovery content when the restore target is missing', () => {
+    render();
+    list.mockReturnValue(of([deletedEvent()]));
+    click('.deleted-events-toggle');
+    click('.restore-event');
+    restoreEvent.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 404 })));
+    click('.confirm-deletion-change');
+    expect(fixture.nativeElement.textContent).not.toContain('Recoverable event');
+    expect(fixture.nativeElement.querySelector('.deleted-event-list')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.event-confirmation')).toBeNull();
+    expect(fixture.nativeElement.textContent).toContain('no longer available');
+    expect(clearSelection).not.toHaveBeenCalled();
+    list.mockReturnValue(of([]));
+    click('.calendar-refresh');
+    expect(getHouseholds).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenLastCalledWith(household.id, monthRange(new Date()), true);
+  });
+
+  it('clears the private recovery list when its fetch is forbidden', () => {
+    render();
+    list.mockReturnValue(of([deletedEvent()]));
+    click('.deleted-events-toggle');
+    list.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 403 })));
+    click('.calendar-refresh');
+    expect(fixture.nativeElement.textContent).not.toContain('Recoverable event');
+    expect(fixture.nativeElement.querySelector('.deleted-event-list')).toBeNull();
+    expect(clearSelection).toHaveBeenCalledWith(userId);
+  });
+
+  it('redirects to login and clears private calendar data on session loss during deletion', () => {
+    render();
+    click('.delete-event');
+    deleteEvent.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 401 })));
+    click('.confirm-deletion-change');
+    expect(navigateByUrl).toHaveBeenCalledWith('/login');
+    expect(fixture.nativeElement.textContent).not.toContain('Fictional shared event');
+    expect(fixture.nativeElement.querySelector('.event-confirmation')).toBeNull();
   });
 
 });

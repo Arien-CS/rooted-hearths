@@ -1,4 +1,5 @@
-import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, ElementRef, Injector, afterNextRender, computed, inject, signal } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -9,13 +10,15 @@ import { HouseholdService, HouseholdSummary } from '../../core/services/househol
 import { CalendarEvent, CalendarEventRequest, CalendarService } from '../../core/services/calendar.service';
 import { CalendarEventEditor } from './calendar-event-editor';
 import { draftFromEvent } from './calendar-event-draft';
+import { canChangeDeletion, confirmsDeletionChange, matchesCalendarView } from './calendar-deletion';
+import type { CalendarDeletionAction } from './calendar-deletion';
 import {
   eventOrder, eventTimeLabel, localDate, localDateKey, monthDays, monthRange, monthStart, shiftMonth
 } from './calendar-dates';
 
 @Component({
   selector: 'app-calendar-page',
-  imports: [CalendarEventEditor],
+  imports: [CalendarEventEditor, NgTemplateOutlet],
   templateUrl: './calendar-page.html',
   styleUrl: './calendar-page.scss'
 })
@@ -26,6 +29,8 @@ export class CalendarPage {
   private readonly calendar = inject(CalendarService);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly injector = inject(Injector);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private userId: string | null = null;
 
   protected readonly household = signal<HouseholdSummary | null>(null);
@@ -44,6 +49,9 @@ export class CalendarPage {
   });
   protected readonly selectedDay = signal(localDateKey(new Date()));
   protected readonly view = signal<'month' | 'agenda'>('month');
+  protected readonly recoveryOpen = signal(false);
+  protected readonly changeTarget = signal<{ event: CalendarEvent; action: CalendarDeletionAction } | null>(null);
+  protected readonly changeError = signal('');
   protected readonly editorDay = signal<string | null>(null);
   protected readonly editingEvent = signal<CalendarEvent | null>(null);
   protected readonly savingEvent = signal(false);
@@ -52,7 +60,7 @@ export class CalendarPage {
   protected readonly notice = signal('');
   private attemptedDay: string | null = null;
   protected readonly busy = computed(() => this.contextLoading() || this.loading() || this.savingEvent());
-  protected readonly navigationBlocked = computed(() => this.busy() || this.editorDay() !== null);
+  protected readonly navigationBlocked = computed(() => this.busy() || this.editorDay() !== null || this.changeTarget() !== null);
   protected readonly today = signal(localDateKey(new Date()));
   protected readonly monthLabel = computed(() =>
     this.month().toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
@@ -123,12 +131,15 @@ export class CalendarPage {
     this.zone.set(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
     this.today.set(localDateKey(new Date()));
 
-    this.calendar.list(current.id, monthRange(this.month())).pipe(
+    const deleted = this.recoveryOpen();
+    const range = monthRange(this.month());
+    const request = deleted ? this.calendar.list(current.id, range, true) : this.calendar.list(current.id, range);
+    request.pipe(
       takeUntilDestroyed(this.destroyRef),
       finalize(() => this.loading.set(false))
     ).subscribe({
       next: events => {
-        this.events.set(events.filter(event => event.householdId === current.id && event.deletedAtUtc === null));
+        this.events.set(events.filter(event => matchesCalendarView(event, current.id, deleted)));
         this.loaded.set(true);
       },
       error: error => this.handleError(error, true)
@@ -167,11 +178,19 @@ export class CalendarPage {
   }
 
   protected setView(view: 'month' | 'agenda'): void {
-    if (this.editorDay() === null) this.view.set(view);
+    if (!this.navigationBlocked() && !this.recoveryOpen()) this.view.set(view);
+  }
+
+  protected toggleRecovery(): void {
+    if (this.navigationBlocked() || !this.household()) return;
+    this.notice.set('');
+    this.recoveryOpen.update(open => !open);
+    // Both directions fetch from the server. Never repurpose the old view's list.
+    this.loadEvents();
   }
 
   protected openCreate(): void {
-    if (this.navigationBlocked() || !this.household() || !this.loaded()) return;
+    if (this.navigationBlocked() || this.recoveryOpen() || !this.household() || !this.loaded()) return;
     this.notice.set('');
     this.editorError.set('');
     this.reviewRequired.set(false);
@@ -182,7 +201,7 @@ export class CalendarPage {
 
   protected openEdit(event: CalendarEvent): void {
     const current = this.household();
-    if (this.navigationBlocked() || !current || !this.loaded()) return;
+    if (this.navigationBlocked() || this.recoveryOpen() || !current || !this.loaded()) return;
     const snapshot = this.events().find(item => item.id === event.id);
     if (!snapshot || snapshot.householdId !== current.id || snapshot.deletedAtUtc !== null) return;
     if (this.zone() !== (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')) {
@@ -219,7 +238,7 @@ export class CalendarPage {
 
   protected saveEvent(request: CalendarEventRequest): void {
     const current = this.household();
-    if (!current || !this.loaded() || this.busy() || !this.editorDay() || this.reviewRequired()) return;
+    if (!current || this.recoveryOpen() || !this.loaded() || this.busy() || !this.editorDay() || this.reviewRequired()) return;
     const target = this.editingEvent();
     if (request.expectedRevision !== (target?.revision ?? null)
         || (target && target.householdId !== current.id)) return;
@@ -260,11 +279,7 @@ export class CalendarPage {
           // Clear private content, but retain the non-authoritative selection
           // until Refresh checks current memberships (the event alone may be gone).
           this.closeEditor();
-          this.events.set([]);
-          this.loaded.set(false);
-          this.household.set(null);
-          this.contextLoaded.set(false);
-          this.error.set('This event or household is no longer available. Refresh the calendar.');
+          this.handleMissingEvent();
         } else if ([401, 403, 404].includes(error.status)) {
           this.closeEditor();
           this.handleError(error, true);
@@ -283,6 +298,114 @@ export class CalendarPage {
         }
       }
     });
+  }
+
+  protected beginDeletionChange(event: CalendarEvent, action: CalendarDeletionAction): void {
+    const current = this.household();
+    if (!current || !this.loaded() || this.navigationBlocked()
+        || this.recoveryOpen() !== (action === 'restore')) return;
+    const snapshot = this.events().find(item => item.id === event.id);
+    if (!snapshot || !canChangeDeletion(snapshot, current.id, action)) {
+      this.notice.set('This event cannot be changed. Refresh the calendar.');
+      return;
+    }
+    this.notice.set('');
+    this.changeError.set('');
+    this.changeTarget.set({ event: snapshot, action });
+    // Start on the safe option, including when the confirmation is near
+    // the bottom of a small screen.
+    afterNextRender(() => {
+      if (this.changeTarget()?.event.id === snapshot.id) {
+        this.host.nativeElement.querySelector<HTMLButtonElement>('.cancel-deletion-change')?.focus();
+      }
+    }, { injector: this.injector });
+  }
+
+  protected cancelDeletionChange(): void {
+    if (this.savingEvent()) return;
+    const target = this.changeTarget();
+    this.closeDeletionChange();
+    if (!target) return;
+    afterNextRender(() => {
+      const buttons = this.host.nativeElement.querySelectorAll<HTMLButtonElement>(
+        target.action === 'delete' ? '.delete-event' : '.restore-event');
+      Array.from(buttons).find(button => button.dataset['eventId'] === target.event.id)?.focus();
+    }, { injector: this.injector });
+  }
+
+  protected confirmDeletionChange(): void {
+    const target = this.changeTarget();
+    const current = this.household();
+    if (!target || !current || !this.loaded() || this.busy() || this.editorDay() !== null
+        || this.recoveryOpen() !== (target.action === 'restore')
+        || !canChangeDeletion(target.event, current.id, target.action)) return;
+    const { event, action } = target;
+    this.changeError.set('');
+    this.savingEvent.set(true);
+    const operation = action === 'delete'
+      ? this.calendar.delete(current.id, event.id, event.revision)
+      : this.calendar.restore(current.id, event.id, event.revision);
+    operation.pipe(
+      takeUntilDestroyed(this.destroyRef),
+      finalize(() => this.savingEvent.set(false))
+    ).subscribe({
+      next: saved => {
+        if (!confirmsDeletionChange(event, saved, action)) {
+          this.requireDeletionReview('The change could not be confirmed. Refresh before trying again.');
+          return;
+        }
+        this.closeDeletionChange();
+        this.notice.set(action === 'delete'
+          ? 'Event deleted. You can restore it from Deleted events.'
+          : 'Event restored. Return to the calendar to see it.');
+        // Retain the visible month (including events spanning multiple months).
+        this.loadEvents();
+      },
+      error: (error: HttpErrorResponse) => {
+        if (error.status === 404) {
+          this.closeDeletionChange();
+          this.handleMissingEvent();
+        } else if (error.status === 401 || error.status === 403) {
+          this.closeDeletionChange();
+          this.handleError(error, true);
+        } else if (error.status === 409) {
+          this.requireDeletionReview('This event changed since you opened it. Refresh and review it before trying again.');
+        } else if (error.status === 429) {
+          this.changeError.set('Too many requests. Wait a moment before trying again.');
+        } else {
+          // A network/server failure (or any unexpected response) may have
+          // committed the change. Never retry against the old snapshot.
+          this.requireDeletionReview('The change could not be confirmed. Refresh before trying again.');
+        }
+      }
+    });
+  }
+
+  protected deletionTimeLabel(event: CalendarEvent): string {
+    return new Date(event.deletedAtUtc ?? '').toLocaleString(undefined, {
+      dateStyle: 'medium', timeStyle: 'short'
+    });
+  }
+
+  private closeDeletionChange(): void {
+    this.changeTarget.set(null);
+    this.changeError.set('');
+  }
+
+  private requireDeletionReview(message: string): void {
+    this.closeDeletionChange();
+    this.events.set([]);
+    this.loaded.set(false);
+    this.error.set(message);
+  }
+
+  private handleMissingEvent(): void {
+    this.events.set([]);
+    this.loaded.set(false);
+    this.household.set(null);
+    this.contextLoaded.set(false);
+    // Keep only the remembered preference until membership is revalidated.
+    this.error.set('This event or household is no longer available. Refresh the calendar.');
   }
 
   private requestDay(event: Pick<CalendarEventRequest, 'isAllDay' | 'startDate' | 'startsAtUtc'>): string | null {
@@ -341,6 +464,8 @@ export class CalendarPage {
     }
     this.error.set(calendarRequest && error.status === 422
       ? 'This month contains too many events to display. A smaller date-range view will be added.'
-      : 'Unable to load the calendar. Please refresh and try again.');
+      : (this.recoveryOpen()
+        ? 'Unable to load deleted events. Please refresh and try again.'
+        : 'Unable to load the calendar. Please refresh and try again.'));
   }
 }

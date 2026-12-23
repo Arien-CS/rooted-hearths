@@ -213,10 +213,63 @@
   overflow-wrap: anywhere;
 }
 
-.edit-event {
-  justify-self: start;
-  min-width: 72px;
+.event-actions,
+.calendar-feature-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.event-actions {
   margin-top: 5px;
+}
+
+.event-actions button {
+  min-height: 44px;
+  min-width: 72px;
+}
+
+.delete-event {
+  color: var(--rh-error);
+  border-color: var(--rh-danger);
+}
+
+.danger-button {
+  background: var(--rh-danger);
+  color: var(--rh-on-danger);
+}
+
+.danger-button:hover:not(:disabled) {
+  background: var(--rh-danger-hover);
+}
+
+.event-confirmation {
+  display: grid;
+  gap: 8px;
+  background: var(--rh-surface);
+  border: 1px solid var(--rh-border);
+  border-radius: 8px;
+  padding: 12px;
+  margin-top: 8px;
+}
+
+.recovery-title {
+  margin: 12px 0 4px;
+}
+
+.recovery-help,
+.deletion-time {
+  color: var(--rh-muted);
+  font-size: .85rem;
+}
+
+.recovery-help {
+  margin: 0 0 12px;
+}
+
+.deleted-event {
+  border-left-color: var(--rh-muted);
 }
 
 .all-day-event {
@@ -365,7 +418,17 @@
     align-items: flex-start;
   }
 
-  .create-event {
+  .calendar-feature-actions {
     width: 100%;
+  }
+
+  .calendar-feature-actions button {
+    flex: 1 1 100px;
+    min-width: 0;
+  }
+
+  .event-actions button {
+    flex: 1 1 100px;
+    min-width: 0;
   }
 }

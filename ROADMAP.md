@@ -38,8 +38,9 @@ readiness. Complete security and verification alongside features.
 - [ ] Calendar append-only mutation audit and retention
 - [x] Calendar UI: monthly and agenda views, device time zone, dashboard shortcut and mobile layout
 - [x] Event creation controls
-- [ ] Event editing controls with stale-revision protection — current increment
-- [ ] Event delete/restore controls, day/week views and accessible source colors
+- [x] Event editing controls with stale-revision protection
+- [ ] Event delete/restore controls — current increment
+- [ ] Day/week views and accessible source colors
 - [ ] Recurrence, personal/shared visibility, ICS import/export and real-time synchronization
 - [ ] Grocery lists: multiple personal/shared lists, items, quantities, completion and restoration
 - [ ] Tasks: assignment, due dates, recurrence, completion, restoration

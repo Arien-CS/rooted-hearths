@@ -5,7 +5,7 @@
 The initial calendar is household-shared, with a separate event ID for each
 record. Personal visibility, recurrence, source metadata, colors and external
 calendar subscriptions will be implemented explicitly in later increments.
-The calendar API, monthly/agenda views and event creation are implemented. Event editing is the current increment; recovery controls follow.
+The calendar API, monthly/agenda views, event creation and editing are implemented. Deletion and recovery controls are the current increment.
 
 - A timed event stores UTC start/end instants and its original IANA time-zone
   identifier. The API rejects unknown zones and normalizes incoming instants
@@ -156,5 +156,26 @@ does not itself cause a household switch. Successful updates reload the
 server-authorized month and select the start day without duplicating the
 event. The active month/agenda view is preserved on edit.
 
-Deletion/restoration UI, real-time synchronization and recurrence remain
-separate increments.
+## Event deletion and recovery
+
+Delete and Restore require explicit inline confirmation and the current
+event snapshot revision. They use the existing authenticated, CSRF-protected
+POST endpoints; the server enforces current membership and deletion state.
+Buttons and navigation are disabled during confirmation/submission, except
+for the confirmation and cancel controls (disabled during submission).
+The server response must identify the same household and event, advance the
+revision, and reflect the requested deletion state before reporting success.
+Success reloads the visible month rather than assuming the local copy is
+authoritative. A conflict or uncertain response clears the current list
+and requires a fresh fetch and confirmation; there is no automatic retry.
+A missing event or denied access clears private content before revalidation.
+
+The Deleted events view lists only recoverable events overlapping the selected
+**scheduled month**, not the month of deletion. It uses the existing bounded
+calendar query with `deleted=true`; navigating and refreshing operate in
+the current view, and returning to the calendar reloads active events.
+The original dates/times and deletion timestamp are shown in the device
+zone, except date-only events retain their civil dates. Active and deleted
+lists are filtered separately and never mixed. An all-months deletion-time
+trash index, permanent deletion, retention, recurrence and real-time
+synchronization remain future increments.

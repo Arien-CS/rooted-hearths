@@ -1,4 +1,42 @@
 <section class="rh-card calendar-card" aria-labelledby="calendar-title">
+  <ng-template #eventActions let-event>
+    @if (changeTarget(); as change) {
+      @if (change.event.id === event.id) {
+        <div class="event-confirmation" role="group" [attr.aria-label]="change.action === 'delete' ? 'Confirm deletion' : 'Confirm restoration'">
+          <p>{{ change.action === 'delete'
+            ? 'Delete this event for everyone in the household? You can restore it later.'
+            : 'Restore this event to the shared household calendar?' }}</p>
+          @if (changeError()) {
+            <p class="field-error" role="alert">{{ changeError() }}</p>
+          }
+          <div class="event-actions">
+            <button type="button" class="secondary-button cancel-deletion-change"
+              [disabled]="savingEvent()" (click)="cancelDeletionChange()">Cancel</button>
+            <button type="button" class="confirm-deletion-change" [class.danger-button]="change.action === 'delete'"
+              [disabled]="savingEvent()" (click)="confirmDeletionChange()">
+              {{ savingEvent() ? 'Saving...' : (change.action === 'delete' ? 'Delete event' : 'Restore event') }}
+            </button>
+          </div>
+        </div>
+      }
+    }
+    @if (changeTarget()?.event.id !== event.id) {
+      <div class="event-actions">
+        @if (recoveryOpen()) {
+          <button type="button" class="secondary-button restore-event"
+            [attr.aria-label]="'Restore ' + event.title" [attr.data-event-id]="event.id" [disabled]="navigationBlocked()"
+            (click)="beginDeletionChange(event, 'restore')">Restore</button>
+        } @else {
+          <button type="button" class="secondary-button edit-event"
+            [attr.aria-label]="'Edit ' + event.title" [disabled]="navigationBlocked()"
+            (click)="openEdit(event)">Edit</button>
+          <button type="button" class="secondary-button delete-event"
+            [attr.aria-label]="'Delete ' + event.title" [attr.data-event-id]="event.id" [disabled]="navigationBlocked()"
+            (click)="beginDeletionChange(event, 'delete')">Delete</button>
+        }
+      </div>
+    }
+  </ng-template>
   <header class="calendar-header">
     <div>
       <h2 id="calendar-title">Calendar</h2>
@@ -38,22 +76,28 @@
       <div class="calendar-view-actions">
         <button type="button" class="secondary-button calendar-today"
           [disabled]="navigationBlocked()" (click)="goToday()">Today</button>
-        <div class="view-toggle" role="group" aria-label="Calendar view">
-          <button type="button" class="secondary-button month-view"
-            [class.active]="view() === 'month'" [attr.aria-pressed]="view() === 'month'"
-            [disabled]="editorDay() !== null" (click)="setView('month')">Month</button>
-          <button type="button" class="secondary-button agenda-view"
-            [class.active]="view() === 'agenda'" [attr.aria-pressed]="view() === 'agenda'"
-            [disabled]="editorDay() !== null" (click)="setView('agenda')">Agenda</button>
-        </div>
+        @if (!recoveryOpen()) {
+          <div class="view-toggle" role="group" aria-label="Calendar view">
+            <button type="button" class="secondary-button month-view"
+              [class.active]="view() === 'month'" [attr.aria-pressed]="view() === 'month'"
+              [disabled]="navigationBlocked()" (click)="setView('month')">Month</button>
+            <button type="button" class="secondary-button agenda-view"
+              [class.active]="view() === 'agenda'" [attr.aria-pressed]="view() === 'agenda'"
+              [disabled]="navigationBlocked()" (click)="setView('agenda')">Agenda</button>
+          </div>
+        }
       </div>
     </div>
     <div class="calendar-zone-actions">
       <p class="calendar-zone">Times shown in {{ zone() }}</p>
-      @if (!editorDay() && loaded()) {
-        <button type="button" class="create-event" [disabled]="navigationBlocked()"
-          (click)="openCreate()">New event</button>
-      }
+      <div class="calendar-feature-actions">
+        @if (!recoveryOpen() && !editorDay() && loaded()) {
+          <button type="button" class="create-event" [disabled]="navigationBlocked()"
+            (click)="openCreate()">New event</button>
+        }
+        <button type="button" class="secondary-button deleted-events-toggle" [disabled]="navigationBlocked()"
+          (click)="toggleRecovery()">{{ recoveryOpen() ? 'Back to calendar' : 'Deleted events' }}</button>
+      </div>
     </div>
     @if (editorDay(); as day) {
       <app-calendar-event-editor [day]="day" [zone]="zone()" [event]="editingEvent()" [saving]="savingEvent()"
@@ -61,10 +105,29 @@
         (save)="saveEvent($event)" (cancel)="cancelEditor()" />
     }
 
+    @if (recoveryOpen()) {
+      <h3 class="recovery-title">Deleted events</h3>
+      <p class="recovery-help">Choose the month the event was scheduled for, not the date it was deleted.</p>
+    }
     @if (loading()) {
-      <p role="status">Loading events...</p>
+      <p role="status">{{ recoveryOpen() ? 'Loading deleted events...' : 'Loading events...' }}</p>
     } @else if (loaded()) {
-      @if (view() === 'month') {
+      @if (recoveryOpen()) {
+        <section class="event-list deleted-event-list" aria-label="Recoverable events">
+          @for (event of agenda(); track event.id) {
+            <article class="calendar-event deleted-event" [class.all-day-event]="event.isAllDay">
+              <p class="event-time">{{ timeLabel(event) }}</p>
+              <h4>{{ event.title }}</h4>
+              @if (event.location) { <p class="event-location">{{ event.location }}</p> }
+              @if (event.description) { <p class="event-description">{{ event.description }}</p> }
+              <p class="deletion-time">Deleted {{ deletionTimeLabel(event) }}</p>
+              <ng-container [ngTemplateOutlet]="eventActions" [ngTemplateOutletContext]="{ $implicit: event }"></ng-container>
+            </article>
+          } @empty {
+            <p>No deleted events scheduled in this month.</p>
+          }
+        </section>
+      } @else if (view() === 'month') {
         <div class="month-grid" role="group" aria-label="Days of the month">
           @for (weekday of weekdays; track weekday) {
             <span class="weekday">{{ weekday }}</span>
@@ -78,7 +141,7 @@
               [class.today]="today() === day.key"
               [attr.aria-pressed]="selectedDay() === day.key"
               [attr.aria-current]="today() === day.key ? 'date' : null"
-              [disabled]="editorDay() !== null"
+              [disabled]="navigationBlocked()"
               [attr.aria-label]="day.label + ', ' + day.events.length + ' events'"
               (click)="selectDay(day.key)">
               <span class="day-top">
@@ -111,9 +174,7 @@
                 <h4>{{ event.title }}</h4>
                 @if (event.location) { <p class="event-location">{{ event.location }}</p> }
                 @if (event.description) { <p class="event-description">{{ event.description }}</p> }
-                <button type="button" class="secondary-button edit-event"
-                  [attr.aria-label]="'Edit ' + event.title" [disabled]="navigationBlocked()"
-                  (click)="openEdit(event)">Edit</button>
+                <ng-container [ngTemplateOutlet]="eventActions" [ngTemplateOutletContext]="{ $implicit: event }"></ng-container>
               </article>
             } @empty {
               <p>No events on this day.</p>
@@ -129,9 +190,7 @@
               <h4>{{ event.title }}</h4>
               @if (event.location) { <p class="event-location">{{ event.location }}</p> }
               @if (event.description) { <p class="event-description">{{ event.description }}</p> }
-              <button type="button" class="secondary-button edit-event"
-                [attr.aria-label]="'Edit ' + event.title" [disabled]="navigationBlocked()"
-                (click)="openEdit(event)">Edit</button>
+              <ng-container [ngTemplateOutlet]="eventActions" [ngTemplateOutletContext]="{ $implicit: event }"></ng-container>
             </article>
           } @empty {
             <p>No events this month.</p>
