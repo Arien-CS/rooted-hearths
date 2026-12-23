@@ -42,9 +42,11 @@ readiness. Complete security and verification alongside features.
 - [x] Event delete/restore controls
 - [x] Day/week views and range-aware navigation
 - [x] Accessible per-event palette and persisted colors
-- [ ] Creator-only private events, shared visibility, private recovery — current increment
+- [x] Creator-only private events, shared visibility, private recovery
+- [ ] Recurrence rule storage and bounded date/time expansion engine — current increment
 - [ ] Individual default colors and imported source colors
-- [ ] Recurrence, ICS import/export and real-time synchronization
+- [ ] Series API and recurrence editor, occurrence exceptions, scoped edit/delete and recovery
+- [ ] ICS import/export and real-time synchronization
 - [ ] Grocery lists: multiple personal/shared lists, items, quantities, completion and restoration
 - [ ] Tasks: assignment, due dates, recurrence, completion, restoration
 - [x] Basic dashboard and household management navigation

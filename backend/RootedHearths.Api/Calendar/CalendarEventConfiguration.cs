@@ -28,6 +28,8 @@ public sealed class CalendarEventConfiguration : IEntityTypeConfiguration<Calend
                     AND start_date IS NOT NULL AND end_date_exclusive IS NOT NULL
                     AND end_date_exclusive > start_date)
                 """);
+            table.HasCheckConstraint("ck_calendar_event_recurrence", CalendarRecurrenceRule.CheckConstraint);
+            table.HasCheckConstraint("ck_calendar_event_recurrence_duration", CalendarRecurrenceRule.DurationCheckConstraint);
             table.HasCheckConstraint("ck_calendar_event_revision", "revision >= 1");
             table.HasCheckConstraint("ck_calendar_event_update_time",
                 "updated_at_utc >= created_at_utc");
@@ -56,6 +58,11 @@ public sealed class CalendarEventConfiguration : IEntityTypeConfiguration<Calend
         entity.Property(item => item.TimeZoneId).HasColumnName("time_zone_id").HasMaxLength(128);
         entity.Property(item => item.StartDate).HasColumnName("start_date").HasColumnType("date");
         entity.Property(item => item.EndDateExclusive).HasColumnName("end_date_exclusive").HasColumnType("date");
+        entity.Property(item => item.RecurrenceFrequency).HasColumnName("recurrence_frequency")
+            .HasMaxLength(CalendarRecurrenceRule.FrequencyMaxLength);
+        entity.Property(item => item.RecurrenceInterval).HasColumnName("recurrence_interval");
+        entity.Property(item => item.RecurrenceCount).HasColumnName("recurrence_count");
+        entity.Property(item => item.RecurrenceUntilDate).HasColumnName("recurrence_until_date").HasColumnType("date");
         entity.Property(item => item.CreatedByUserId).HasColumnName("created_by_user_id");
         entity.Property(item => item.CreatedAtUtc).HasColumnName("created_at_utc");
         entity.Property(item => item.UpdatedAtUtc).HasColumnName("updated_at_utc");

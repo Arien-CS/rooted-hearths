@@ -23,6 +23,13 @@ public sealed class CalendarEvent
     public DateOnly? StartDate { get; set; }
     public DateOnly? EndDateExclusive { get; set; }
 
+    // All four null denotes an ordinary, non-repeating event. A repeating
+    // event is a series anchor; future occurrences are calculated on demand.
+    public string? RecurrenceFrequency { get; set; }
+    public int? RecurrenceInterval { get; set; }
+    public int? RecurrenceCount { get; set; }
+    public DateOnly? RecurrenceUntilDate { get; set; }
+
     public Guid CreatedByUserId { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }
     public DateTimeOffset UpdatedAtUtc { get; set; }

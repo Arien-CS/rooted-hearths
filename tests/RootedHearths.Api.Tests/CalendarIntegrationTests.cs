@@ -449,4 +449,125 @@ public class CalendarIntegrationTests
             await CleanupAsync(factory, fixture);
         }
     }
+
+    [Fact]
+    public async Task Calendar_RecurrenceStorageIsAdditiveAndUnreleasedSeriesAreNotAccessible()
+    {
+        using var root = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(root);
+        using var owner = Client(factory);
+        using var member = Client(factory);
+        var fixture = await SeedAsync(factory);
+        var url = Base(fixture.HouseholdId);
+
+        try
+        {
+            await SignInAsync(owner, fixture.Owner.Email!);
+            await SignInAsync(member, fixture.Member.Email!);
+            // Long ordinary events still work; the duration cap is only for repeating events.
+            var normal = await BodyAsync(await SendAsync(owner, HttpMethod.Post, url,
+                Timed() with { EndsAtUtc = "2027-05-01T00:00:00Z" }), HttpStatusCode.Created);
+            var series = await BodyAsync(await SendAsync(owner, HttpMethod.Post, url,
+                Timed() with { Visibility = "private", Color = "sage" }), HttpStatusCode.Created);
+            var seriesUrl = url + "/" + series.Id;
+
+            await using (var scope = factory.Services.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+                var initial = await db.CalendarEvents.AsNoTracking().SingleAsync(e => e.Id == series.Id);
+                Assert.Null(initial.RecurrenceFrequency);
+                Assert.Null(initial.RecurrenceInterval);
+                Assert.Null(initial.RecurrenceCount);
+                Assert.Null(initial.RecurrenceUntilDate);
+
+                var query = db.CalendarEvents.Where(e => e.Id == series.Id);
+
+                static async Task ExpectConstraintAsync(Func<Task<int>> update, string constraint)
+                {
+                    var error = await Assert.ThrowsAsync<PostgresException>(update);
+                    Assert.Equal(PostgresErrorCodes.CheckViolation, error.SqlState);
+                    Assert.Equal(constraint, error.ConstraintName);
+                }
+
+                // A database write must not be able to bypass the rule shape,
+                // including SQL CHECK's three-valued logic for nulls.
+                await ExpectConstraintAsync(() => query.ExecuteUpdateAsync(setters =>
+                    setters.SetProperty(e => e.RecurrenceInterval, (int?)1)),
+                    "ck_calendar_event_recurrence");
+                await ExpectConstraintAsync(() => query.ExecuteUpdateAsync(setters =>
+                    setters.SetProperty(e => e.RecurrenceFrequency, "weekly")),
+                    "ck_calendar_event_recurrence");
+                await ExpectConstraintAsync(() => query.ExecuteUpdateAsync(setters =>
+                    setters.SetProperty(e => e.RecurrenceFrequency, "hourly")
+                        .SetProperty(e => e.RecurrenceInterval, (int?)1)),
+                    "ck_calendar_event_recurrence");
+                await ExpectConstraintAsync(() => query.ExecuteUpdateAsync(setters =>
+                    setters.SetProperty(e => e.RecurrenceFrequency, "weekly")
+                        .SetProperty(e => e.RecurrenceInterval, (int?)0)),
+                    "ck_calendar_event_recurrence");
+                await ExpectConstraintAsync(() => query.ExecuteUpdateAsync(setters =>
+                    setters.SetProperty(e => e.RecurrenceFrequency, "weekly")
+                        .SetProperty(e => e.RecurrenceInterval, (int?)1)
+                        .SetProperty(e => e.RecurrenceCount, (int?)1001)),
+                    "ck_calendar_event_recurrence");
+                await ExpectConstraintAsync(() => query.ExecuteUpdateAsync(setters =>
+                    setters.SetProperty(e => e.RecurrenceFrequency, "weekly")
+                        .SetProperty(e => e.RecurrenceInterval, (int?)1)
+                        .SetProperty(e => e.RecurrenceCount, (int?)3)
+                        .SetProperty(e => e.RecurrenceUntilDate, (DateOnly?)new DateOnly(2027, 4, 1))),
+                    "ck_calendar_event_recurrence");
+                await ExpectConstraintAsync(() => query.ExecuteUpdateAsync(setters =>
+                    setters.SetProperty(e => e.RecurrenceFrequency, "weekly")
+                        .SetProperty(e => e.RecurrenceInterval, (int?)1)
+                        .SetProperty(e => e.EndsAtUtc, (DateTimeOffset?)new DateTimeOffset(
+                            2027, 5, 1, 0, 0, 0, TimeSpan.Zero))),
+                    "ck_calendar_event_recurrence_duration");
+
+                // Only a fixture directly stores a series in this increment.
+                // API creation and expansion will be added in the next step.
+                Assert.Equal(1, await query.ExecuteUpdateAsync(setters =>
+                    setters.SetProperty(e => e.RecurrenceFrequency, "weekly")
+                        .SetProperty(e => e.RecurrenceInterval, (int?)2)
+                        .SetProperty(e => e.RecurrenceCount, (int?)3)));
+
+                var stored = await query.AsNoTracking().SingleAsync();
+                Assert.Equal("weekly", stored.RecurrenceFrequency);
+                Assert.Equal(2, stored.RecurrenceInterval);
+                Assert.Equal(3, stored.RecurrenceCount);
+                Assert.Equal("private", stored.Visibility);
+                Assert.Equal("sage", stored.Color);
+                Assert.Equal(fixture.Owner.Id, stored.CreatedByUserId);
+                Assert.True(CalendarRecurrenceEngine.IsValid(stored));
+            }
+
+            // Before series endpoints exist, the ordinary paths must not
+            // accidentally read, mutate or expose the recurrence anchor.
+            Assert.Equal(normal.Id, Assert.Single(await ListAsync(owner, url + Window)).Id);
+            Assert.Equal(normal.Id, Assert.Single(await ListAsync(member, url + Window)).Id);
+            await ExpectAsync(await owner.GetAsync(seriesUrl), HttpStatusCode.NotFound);
+            await ExpectAsync(await member.GetAsync(seriesUrl), HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Put, seriesUrl,
+                Timed() with { ExpectedRevision = 1, Visibility = "shared" }), HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Post, seriesUrl + "/delete",
+                new CalendarRevisionRequest(1)), HttpStatusCode.NotFound);
+
+            await using (var scope = factory.Services.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+                var stored = await db.CalendarEvents.SingleAsync(e => e.Id == series.Id);
+                Assert.Equal(1L, stored.Revision);
+                Assert.Equal("private", stored.Visibility);
+                stored.DeletedAtUtc = stored.UpdatedAtUtc;
+                stored.DeletedByUserId = fixture.Owner.Id;
+                await db.SaveChangesAsync();
+            }
+            Assert.Empty(await ListAsync(owner, url + Window + "&deleted=true"));
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Post, seriesUrl + "/restore",
+                new CalendarRevisionRequest(1)), HttpStatusCode.NotFound);
+        }
+        finally
+        {
+            await CleanupAsync(factory, fixture);
+        }
+    }
 }

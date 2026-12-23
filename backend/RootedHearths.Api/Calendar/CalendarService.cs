@@ -54,6 +54,9 @@ public sealed class CalendarService(RootedHearthsDbContext database, TimeProvide
     // Unknown values fail closed; household roles never bypass privacy.
     private IQueryable<CalendarEvent> VisibleEvents(Guid userId, Guid householdId) =>
         database.CalendarEvents.Where(item => item.HouseholdId == householdId
+            // Until the series API is implemented, ordinary endpoints must
+            // not expose or accidentally mutate stored series anchors.
+            && item.RecurrenceFrequency == null
             && (item.Visibility == CalendarEventVisibility.Shared
                 || (item.Visibility == CalendarEventVisibility.Private
                     && item.CreatedByUserId == userId)));

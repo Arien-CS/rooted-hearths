@@ -209,6 +209,23 @@ namespace RootedHearths.Api.Data.Migrations
                         .HasColumnType("character varying(300)")
                         .HasColumnName("location");
 
+                    b.Property<int?>("RecurrenceCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("recurrence_count");
+
+                    b.Property<string>("RecurrenceFrequency")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("recurrence_frequency");
+
+                    b.Property<int?>("RecurrenceInterval")
+                        .HasColumnType("integer")
+                        .HasColumnName("recurrence_interval");
+
+                    b.Property<DateOnly?>("RecurrenceUntilDate")
+                        .HasColumnType("date")
+                        .HasColumnName("recurrence_until_date");
+
                     b.Property<long>("Revision")
                         .IsConcurrencyToken()
                         .HasColumnType("bigint")
@@ -264,6 +281,10 @@ namespace RootedHearths.Api.Data.Migrations
                             t.HasCheckConstraint("ck_calendar_event_color", "color IN ('default', 'blue', 'sage', 'rose', 'amber', 'violet', 'teal')");
 
                             t.HasCheckConstraint("ck_calendar_event_deletion", "(deleted_at_utc IS NULL AND deleted_by_user_id IS NULL)\r\nOR (deleted_at_utc IS NOT NULL AND deleted_by_user_id IS NOT NULL\r\n    AND deleted_at_utc >= created_at_utc\r\n    AND deleted_at_utc <= updated_at_utc)");
+
+                            t.HasCheckConstraint("ck_calendar_event_recurrence", "(recurrence_frequency IS NULL AND recurrence_interval IS NULL\r\n    AND recurrence_count IS NULL AND recurrence_until_date IS NULL)\r\nOR\r\n(recurrence_frequency IS NOT NULL\r\n    AND recurrence_frequency IN ('daily', 'weekly', 'monthly', 'yearly')\r\n    AND recurrence_interval IS NOT NULL AND recurrence_interval BETWEEN 1 AND 366\r\n    AND (recurrence_count IS NULL OR recurrence_count BETWEEN 1 AND 1000)\r\n    AND (recurrence_until_date IS NULL OR\r\n        (recurrence_count IS NULL AND recurrence_until_date > DATE '0001-01-01'\r\n            AND recurrence_until_date < DATE '9999-12-31')))");
+
+                            t.HasCheckConstraint("ck_calendar_event_recurrence_duration", "recurrence_frequency IS NULL\r\nOR (is_all_day AND end_date_exclusive - start_date BETWEEN 1 AND 31)\r\nOR (NOT is_all_day AND ends_at_utc - starts_at_utc > INTERVAL '0 seconds'\r\n    AND ends_at_utc - starts_at_utc <= INTERVAL '31 days')");
 
                             t.HasCheckConstraint("ck_calendar_event_revision", "revision >= 1");
 

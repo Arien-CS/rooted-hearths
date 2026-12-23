@@ -53,10 +53,11 @@ public static class CalendarValidation
             DateTimeStyles.None, out date)
         && date != DateOnly.MinValue && date != DateOnly.MaxValue;
 
-    private static bool KnownZone(string? zone) =>
+    internal static TimeZoneInfo? FindTimeZone(string? zone) =>
         zone is { Length: > 0 and <= 128 }
         && (zone == "UTC" || TimeZoneInfo.TryConvertIanaIdToWindowsId(zone, out _))
-        && TimeZoneInfo.TryFindSystemTimeZoneById(zone, out _);
+        && TimeZoneInfo.TryFindSystemTimeZoneById(zone, out var timeZone)
+            ? timeZone : null;
 
     public static CalendarRange? ParseRange(
         string? startsAtUtc, string? endsAtUtc, string? startDate, string? endDateExclusive)
@@ -111,7 +112,7 @@ public static class CalendarValidation
             if (request.StartDate is not null || request.EndDateExclusive is not null
                 || !TryInstant(request.StartsAtUtc, out var start)
                 || !TryInstant(request.EndsAtUtc, out var end)
-                || end <= start || !KnownZone(request.TimeZoneId))
+                || end <= start || FindTimeZone(request.TimeZoneId) is null)
                 return false;
             startsAt = start;
             endsAt = end;

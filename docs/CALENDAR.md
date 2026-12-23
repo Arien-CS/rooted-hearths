@@ -4,9 +4,10 @@
 
 The calendar stores household-bound events with a separate event ID for each
 record. The calendar API, day/week/month/agenda views, event creation, editing,
-deletion, recovery and per-event colors are implemented. Personal/shared
-visibility is the current increment. Recurrence, source metadata, source
-defaults and external calendar subscriptions remain later increments.
+deletion, recovery, per-event colors and personal/shared visibility are
+implemented. Recurrence storage and calculation are the current increment.
+Series API/UI, source metadata, source defaults and external calendar
+subscriptions remain later increments.
 
 - A timed event stores UTC start/end instants and its original IANA time-zone
   identifier. The API rejects unknown zones and normalizes incoming instants
@@ -268,3 +269,61 @@ Future dashboard aggregates, recurrence, export/import, reminders,
 integration synchronization and SignalR messages must enforce the same
 visibility rule, including counts, previews and notification contents.
 Do not publish sensitive metadata through household-wide messages.
+
+## Recurrence foundation (not yet exposed in the API)
+
+The additive `AddCalendarRecurrence` migration stores a nullable rule on the
+existing event record: `recurrence_frequency` (daily, weekly, monthly or
+yearly), `recurrence_interval` (1–366), optional `recurrence_count` (1–1000)
+and optional `recurrence_until_date`. All four columns are null for ordinary
+events; all existing data stays unchanged. Count and until are alternatives;
+neither means indefinite repetition. Check constraints reject incomplete
+rules, unknown frequencies, invalid bounds, simultaneous end conditions and
+recurring durations exceeding 31 days. That duration limit applies only to
+series, not existing ordinary events.
+
+One event is the series anchor, retaining its household, creator, visibility,
+color, revision, dates and time zone. No unbounded future event rows are
+generated. The recurrence engine calculates occurrence spans without mutating
+the anchor, assigning a stable identity composed of the series event ID and
+the occurrence's original local start date. This permits a later exception
+model without storing duplicated series metadata. The supported rules intentionally
+repeat on the original weekday/day-of-month/month-and-day; arbitrary multiple
+weekdays, nth-weekday rules and imported RRULE parsing are future enhancements.
+
+Semantics:
+- The first occurrence is the original anchor, included in the count.
+- Repetitions use the original civil day and interval (not the viewer's
+  device timezone). All-day events retain their original day span.
+- Timed repetitions preserve the anchor's local start clock time, original
+  zone and **elapsed duration**. The end clock time may differ if an event
+  itself spans a daylight-saving transition. The first occurrence retains
+  its exact original instants. Local anchor reconstruction uses the host's
+  current rules for the recorded zone; explicit wall-clock storage for
+  time-zone database rule changes may be added later.
+- Missing calendar dates, such as February 30 for a monthly 30th or a
+  February 29 in non-leap years, are skipped, not moved to a different date.
+  Nonexistent local times in spring-forward gaps are also skipped. Skipped
+  candidates do not consume the event count.
+- Future ambiguous wall times choose the earlier instant; the original
+  anchor's explicitly resolved instant is preserved. An until date is
+  inclusive in the series' original civil calendar and cannot precede
+  its anchor. Count is global from the anchor, not reset per query.
+- Expansion uses the existing bounded half-open date/instant query window
+  and includes occurrences that overlap it. Indefinite and until-limited
+  series jump arithmetically near the window; count-limited series count
+  valid occurrences from the anchor. It limits candidate examination and
+  result count, returning a limit status rather than a partial list.
+  Future queries must also impose a combined cap across all authorized series.
+
+The foundation is intentionally dormant: ordinary API endpoints still create
+and operate only on non-repeating events. A stored series anchor is excluded
+from ordinary list, direct read, edit, delete and recovery paths. Only test
+fixtures store series until the series API is added. There is no user-facing
+repeat selector or recurring occurrence list yet. The pure recurrence engine
+requires the caller to authorize the anchor before invoking it. Future API
+increments must apply active membership, creator-only privacy, CSRF, revision
+checks, result limits and exception ownership before expansion or mutation.
+Series edit/delete scope (one occurrence, future occurrences or all), exception
+storage, recovery, notifications and recurrence import/export are separate
+increments. Review and apply the migration before running the revised backend.
