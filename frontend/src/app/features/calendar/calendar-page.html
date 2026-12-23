@@ -4,8 +4,12 @@
       @if (change.event.id === event.id && change.occurrenceKey === occurrenceKey) {
         <div class="event-confirmation" role="group" [attr.aria-label]="change.action === 'delete' ? 'Confirm deletion' : 'Confirm restoration'">
           <p>{{ change.action === 'delete'
-            ? 'Delete this event for everyone in the household? You can restore it later.'
-            : 'Restore this event to the shared household calendar?' }}</p>
+            ? (event.visibility === 'private'
+              ? 'Delete this private event? You can restore it later.'
+              : 'Delete this event for everyone in the household? You can restore it later.')
+            : (event.visibility === 'private'
+              ? 'Restore this private event? It will remain visible only to you.'
+              : 'Restore this event to the shared household calendar?') }}</p>
           @if (changeError()) {
             <p class="field-error" role="alert">{{ changeError() }}</p>
           }
@@ -42,6 +46,7 @@
       [attr.data-calendar-color]="colorKey(event.color)">
       <div class="event-meta">
         <p class="event-time">{{ timeLabel(event, dayKey) }}</p>
+        <span class="event-visibility-label" [class.private-event-label]="event.visibility === 'private'">{{ event.visibility === 'private' ? 'Private' : 'Shared' }}</span>
         <span class="event-color-label">{{ colorLabel(event.color) }}</span>
       </div>
       <h5>{{ event.title }}</h5>
@@ -121,7 +126,7 @@
     </div>
     @if (editorDay(); as day) {
       <app-calendar-event-editor [day]="day" [zone]="zone()" [event]="editingEvent()" [saving]="savingEvent()"
-        [reviewRequired]="reviewRequired()" [serverError]="editorError()"
+        [reviewRequired]="reviewRequired()" [serverError]="editorError()" [canChangeVisibility]="canChangeVisibility()"
         (save)="saveEvent($event)" (cancel)="cancelEditor()" />
     }
 
@@ -139,6 +144,7 @@
               [attr.data-calendar-color]="colorKey(event.color)">
               <div class="event-meta">
                 <p class="event-time">{{ timeLabel(event) }}</p>
+                <span class="event-visibility-label" [class.private-event-label]="event.visibility === 'private'">{{ event.visibility === 'private' ? 'Private' : 'Shared' }}</span>
                 <span class="event-color-label">{{ colorLabel(event.color) }}</span>
               </div>
               <h4>{{ event.title }}</h4>
@@ -177,7 +183,7 @@
               @for (event of day.events.slice(0, 2); track event.id) {
                 <span class="event-preview" [class.all-day-preview]="event.isAllDay"
                   [attr.data-calendar-color]="colorKey(event.color)" aria-hidden="true">
-                  {{ event.title }}
+                  {{ event.visibility === 'private' ? 'Private: ' : '' }}{{ event.title }}
                 </span>
               }
               @if (day.events.length > 2) {
@@ -198,6 +204,7 @@
                 [attr.data-calendar-color]="colorKey(event.color)">
                 <div class="event-meta">
                   <p class="event-time">{{ timeLabel(event, day.key) }}</p>
+                  <span class="event-visibility-label" [class.private-event-label]="event.visibility === 'private'">{{ event.visibility === 'private' ? 'Private' : 'Shared' }}</span>
                   <span class="event-color-label">{{ colorLabel(event.color) }}</span>
                 </div>
                 <h4>{{ event.title }}</h4>
@@ -256,6 +263,7 @@
               [attr.data-calendar-color]="colorKey(event.color)">
               <div class="event-meta">
                 <p class="event-time">{{ timeLabel(event) }}</p>
+                <span class="event-visibility-label" [class.private-event-label]="event.visibility === 'private'">{{ event.visibility === 'private' ? 'Private' : 'Shared' }}</span>
                 <span class="event-color-label">{{ colorLabel(event.color) }}</span>
               </div>
               <h4>{{ event.title }}</h4>

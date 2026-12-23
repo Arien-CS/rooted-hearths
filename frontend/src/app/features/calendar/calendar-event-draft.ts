@@ -1,11 +1,13 @@
 import type { CalendarEvent, CalendarEventRequest } from '../../core/services/calendar.service';
 import { calendarColor, isCalendarColor } from '../../core/services/calendar-colors';
+import { isCalendarVisibility } from '../../core/services/calendar-visibility';
 
 export interface CalendarEventDraft {
   title: string;
   description: string;
   location: string;
   color: string;
+  visibility: string;
   isAllDay: boolean;
   startDate: string;
   endDate: string;
@@ -67,7 +69,7 @@ export function resolveCalendarTime(day: string, time: string): Date | null {
 
 export function newEventDraft(day: string): CalendarEventDraft {
   return {
-    title: '', description: '', location: '', color: 'default', isAllDay: false,
+    title: '', description: '', location: '', color: 'default', visibility: 'shared', isAllDay: false,
     startDate: day, endDate: day, startTime: '09:00', endTime: '10:00'
   };
 }
@@ -75,12 +77,13 @@ export function newEventDraft(day: string): CalendarEventDraft {
 /** Convert the server snapshot to the editable device-local form.
  * Keep the snapshot itself for revision and exact timestamp preservation. */
 export function draftFromEvent(event: CalendarEvent): CalendarEventDraft | null {
-  if (!Number.isSafeInteger(event.revision) || event.revision < 1 || event.deletedAtUtc !== null) {
+  if (!Number.isSafeInteger(event.revision) || event.revision < 1 || event.deletedAtUtc !== null
+      || !isCalendarVisibility(event.visibility)) {
     return null;
   }
   const common = {
     title: event.title, description: event.description ?? '', location: event.location ?? '',
-    color: calendarColor(event.color), isAllDay: event.isAllDay
+    color: calendarColor(event.color), visibility: event.visibility, isAllDay: event.isAllDay
   };
   if (event.isAllDay) {
     const first = civilDate(event.startDate ?? '');
@@ -122,6 +125,7 @@ export function prepareCalendarEvent(
   if (original && !initial) return fail('This event cannot be edited. Refresh the calendar.');
 
   if (!isCalendarColor(draft.color)) return fail('Select a valid event color.');
+  if (!isCalendarVisibility(draft.visibility)) return fail('Select valid event visibility.');
 
   const first = civilDate(draft.startDate);
   const last = civilDate(draft.endDate);
@@ -131,7 +135,7 @@ export function prepareCalendarEvent(
 
   const common = {
     title, description: description || null, location: location || null,
-    color: draft.color, isAllDay: draft.isAllDay, expectedRevision: original?.revision ?? null
+    color: draft.color, visibility: draft.visibility, isAllDay: draft.isAllDay, expectedRevision: original?.revision ?? null
   };
 
   if (draft.isAllDay) {

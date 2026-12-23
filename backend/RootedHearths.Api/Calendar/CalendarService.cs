@@ -3,7 +3,7 @@ using RootedHearths.Api.Data;
 
 namespace RootedHearths.Api.Calendar;
 
-public enum CalendarStatus { Success, NotFound, InvalidInput, Conflict, RangeTooLarge }
+public enum CalendarStatus { Success, NotFound, InvalidInput, Conflict, RangeTooLarge, Forbidden }
 
 public sealed record CalendarResult(
     CalendarStatus Status, CalendarEventDto? Event = null,
@@ -49,6 +49,15 @@ public sealed class CalendarService(RootedHearthsDbContext database, TimeProvide
         }
     }
 
+    // All event reads/writes, including recovery, start with the same
+    // visibility predicate, after WithAccessAsync establishes membership.
+    // Unknown values fail closed; household roles never bypass privacy.
+    private IQueryable<CalendarEvent> VisibleEvents(Guid userId, Guid householdId) =>
+        database.CalendarEvents.Where(item => item.HouseholdId == householdId
+            && (item.Visibility == CalendarEventVisibility.Shared
+                || (item.Visibility == CalendarEventVisibility.Private
+                    && item.CreatedByUserId == userId)));
+
     public Task<CalendarResult> ListAsync(Guid userId, Guid householdId,
         CalendarRange? range, bool deleted, CancellationToken cancellationToken) =>
         WithAccessAsync(userId, householdId, async () =>
@@ -58,9 +67,8 @@ public sealed class CalendarService(RootedHearthsDbContext database, TimeProvide
 
             // Every interval is half-open. Include events that began before the
             // requested window but overlap it, not just events starting inside it.
-            var items = await database.CalendarEvents.AsNoTracking()
-                .Where(item => item.HouseholdId == householdId
-                    && (deleted ? item.DeletedAtUtc != null : item.DeletedAtUtc == null)
+            var items = await VisibleEvents(userId, householdId).AsNoTracking()
+                .Where(item => (deleted ? item.DeletedAtUtc != null : item.DeletedAtUtc == null)
                     && ((item.IsAllDay && item.StartDate < range.EndDateExclusive
                             && item.EndDateExclusive > range.StartDate)
                         || (!item.IsAllDay && item.StartsAtUtc < range.EndsAtUtc
@@ -76,8 +84,8 @@ public sealed class CalendarService(RootedHearthsDbContext database, TimeProvide
         CancellationToken cancellationToken) =>
         WithAccessAsync(userId, householdId, async () =>
         {
-            var item = await database.CalendarEvents.AsNoTracking().SingleOrDefaultAsync(
-                item => item.HouseholdId == householdId && item.Id == eventId
+            var item = await VisibleEvents(userId, householdId).AsNoTracking().SingleOrDefaultAsync(
+                item => item.Id == eventId
                     && item.DeletedAtUtc == null, cancellationToken);
             return item is null ? new(CalendarStatus.NotFound) : new(CalendarStatus.Success, ToDto(item));
         }, cancellationToken);
@@ -102,7 +110,16 @@ public sealed class CalendarService(RootedHearthsDbContext database, TimeProvide
     public Task<CalendarResult> EditAsync(Guid userId, Guid householdId, Guid eventId,
         CalendarEventRequest request, CancellationToken cancellationToken) =>
         MutateAsync(userId, householdId, eventId, request.ExpectedRevision,
-            false, item => CalendarValidation.TryApply(item, request), cancellationToken);
+            false, item =>
+            {
+                var visibility = request.Visibility ?? item.Visibility;
+                if (!CalendarEventVisibility.IsAllowed(visibility))
+                    return CalendarStatus.InvalidInput;
+                if (visibility != item.Visibility && item.CreatedByUserId != userId)
+                    return CalendarStatus.Forbidden;
+                return CalendarValidation.TryApply(item, request)
+                    ? CalendarStatus.Success : CalendarStatus.InvalidInput;
+            }, cancellationToken);
 
     public Task<CalendarResult> DeleteAsync(Guid userId, Guid householdId, Guid eventId,
         long expectedRevision, CancellationToken cancellationToken) =>
@@ -110,7 +127,7 @@ public sealed class CalendarService(RootedHearthsDbContext database, TimeProvide
         {
             item.DeletedAtUtc = item.UpdatedAtUtc;
             item.DeletedByUserId = userId;
-            return true;
+            return CalendarStatus.Success;
         }, cancellationToken);
 
     public Task<CalendarResult> RestoreAsync(Guid userId, Guid householdId, Guid eventId,
@@ -119,19 +136,19 @@ public sealed class CalendarService(RootedHearthsDbContext database, TimeProvide
         {
             item.DeletedAtUtc = null;
             item.DeletedByUserId = null;
-            return true;
+            return CalendarStatus.Success;
         }, cancellationToken);
 
     private Task<CalendarResult> MutateAsync(Guid userId, Guid householdId, Guid eventId,
-        long? expectedRevision, bool deleted, Func<CalendarEvent, bool> mutate,
+        long? expectedRevision, bool deleted, Func<CalendarEvent, CalendarStatus> mutate,
         CancellationToken cancellationToken) =>
         WithAccessAsync(userId, householdId, async () =>
         {
             if (expectedRevision is null or < 1)
                 return new(CalendarStatus.InvalidInput);
 
-            var item = await database.CalendarEvents.SingleOrDefaultAsync(
-                item => item.HouseholdId == householdId && item.Id == eventId
+            var item = await VisibleEvents(userId, householdId).SingleOrDefaultAsync(
+                item => item.Id == eventId
                     && (deleted ? item.DeletedAtUtc != null : item.DeletedAtUtc == null),
                 cancellationToken);
             if (item is null)
@@ -141,8 +158,9 @@ public sealed class CalendarService(RootedHearthsDbContext database, TimeProvide
 
             var now = CalendarValidation.NormalizeInstant(clock.GetUtcNow());
             item.UpdatedAtUtc = now > item.UpdatedAtUtc ? now : item.UpdatedAtUtc;
-            if (!mutate(item))
-                return new(CalendarStatus.InvalidInput);
+            var status = mutate(item);
+            if (status != CalendarStatus.Success)
+                return new(status);
             item.Revision++;
             await database.SaveChangesAsync(cancellationToken);
             return new(CalendarStatus.Success, ToDto(item));
@@ -152,5 +170,5 @@ public sealed class CalendarService(RootedHearthsDbContext database, TimeProvide
         item.Id, item.HouseholdId, item.Title, item.Description, item.Location,
         item.IsAllDay, item.StartsAtUtc, item.EndsAtUtc, item.TimeZoneId,
         item.StartDate, item.EndDateExclusive, item.CreatedByUserId,
-        item.CreatedAtUtc, item.UpdatedAtUtc, item.Revision, item.DeletedAtUtc, item.Color);
+        item.CreatedAtUtc, item.UpdatedAtUtc, item.Revision, item.DeletedAtUtc, item.Color, item.Visibility);
 }

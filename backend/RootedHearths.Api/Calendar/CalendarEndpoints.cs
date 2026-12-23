@@ -91,6 +91,7 @@ public static class CalendarEndpoints
         CalendarStatus.Success when result.Events is not null => Results.Ok(result.Events),
         CalendarStatus.Success when result.Event is not null => Results.Ok(result.Event),
         CalendarStatus.NotFound => Results.NotFound(),
+        CalendarStatus.Forbidden => Results.StatusCode(StatusCodes.Status403Forbidden),
         CalendarStatus.InvalidInput => Results.BadRequest("Invalid calendar event or date range."),
         CalendarStatus.Conflict => Results.Conflict("The event changed. Refresh and try again."),
         CalendarStatus.RangeTooLarge => Results.UnprocessableEntity("Too many events. Choose a smaller date range."),

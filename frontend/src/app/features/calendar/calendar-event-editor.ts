@@ -14,6 +14,7 @@ export class CalendarEventEditor implements OnInit {
   readonly day = input.required<string>();
   readonly zone = input.required<string>();
   readonly event = input<CalendarEvent | null>(null);
+  readonly canChangeVisibility = input(false);
   readonly saving = input(false);
   readonly reviewRequired = input(false);
   readonly serverError = input('');
@@ -29,6 +30,7 @@ export class CalendarEventEditor implements OnInit {
     location: new FormControl('', { nonNullable: true }),
     description: new FormControl('', { nonNullable: true }),
     color: new FormControl('default', { nonNullable: true }),
+    visibility: new FormControl('shared', { nonNullable: true }),
     isAllDay: new FormControl(false, { nonNullable: true }),
     startDate: new FormControl('', { nonNullable: true }),
     endDate: new FormControl('', { nonNullable: true }),
@@ -45,7 +47,10 @@ export class CalendarEventEditor implements OnInit {
   ngOnInit(): void {
     const event = this.event();
     const draft = event ? draftFromEvent(event) : newEventDraft(this.day());
-    if (draft) this.form.setValue(draft);
+    if (draft) {
+      this.form.setValue(draft);
+      if (!this.canChangeVisibility()) this.form.controls.visibility.disable();
+    }
     else this.validationError.set('This event cannot be edited. Refresh the calendar.');
   }
 

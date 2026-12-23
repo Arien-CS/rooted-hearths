@@ -237,6 +237,14 @@ namespace RootedHearths.Api.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at_utc");
 
+                    b.Property<string>("Visibility")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("shared")
+                        .HasColumnName("visibility");
+
                     b.HasKey("Id");
 
                     b.HasIndex("HouseholdId", "CreatedByUserId");
@@ -264,6 +272,8 @@ namespace RootedHearths.Api.Data.Migrations
                             t.HasCheckConstraint("ck_calendar_event_title", "title ~ '[^[:space:]]'");
 
                             t.HasCheckConstraint("ck_calendar_event_update_time", "updated_at_utc >= created_at_utc");
+
+                            t.HasCheckConstraint("ck_calendar_event_visibility", "visibility IN ('shared', 'private')");
                         });
                 });
 

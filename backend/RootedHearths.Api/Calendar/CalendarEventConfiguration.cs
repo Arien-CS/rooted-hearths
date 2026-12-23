@@ -13,6 +13,7 @@ public sealed class CalendarEventConfiguration : IEntityTypeConfiguration<Calend
             table.HasCheckConstraint("ck_calendar_event_title",
                 "title ~ '[^[:space:]]'");
             table.HasCheckConstraint("ck_calendar_event_color", CalendarEventColors.CheckConstraint);
+            table.HasCheckConstraint("ck_calendar_event_visibility", CalendarEventVisibility.CheckConstraint);
             table.HasCheckConstraint("ck_calendar_event_time",
                 """
                 (NOT is_all_day
@@ -47,6 +48,8 @@ public sealed class CalendarEventConfiguration : IEntityTypeConfiguration<Calend
         entity.Property(item => item.Location).HasColumnName("location").HasMaxLength(300);
         entity.Property(item => item.Color).HasColumnName("color").IsRequired()
             .HasMaxLength(CalendarEventColors.MaxLength).HasDefaultValue(CalendarEventColors.Default);
+        entity.Property(item => item.Visibility).HasColumnName("visibility").IsRequired()
+            .HasMaxLength(CalendarEventVisibility.MaxLength).HasDefaultValue(CalendarEventVisibility.Shared);
         entity.Property(item => item.IsAllDay).HasColumnName("is_all_day");
         entity.Property(item => item.StartsAtUtc).HasColumnName("starts_at_utc");
         entity.Property(item => item.EndsAtUtc).HasColumnName("ends_at_utc");

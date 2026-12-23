@@ -7,7 +7,7 @@ import {
 function event(overrides: Partial<CalendarEvent> = {}): CalendarEvent {
   return {
     id: 'example', householdId: 'example-household', title: 'Fictional appointment',
-    description: null, location: null, color: 'default', isAllDay: true, startsAtUtc: null, endsAtUtc: null,
+    description: null, location: null, color: 'default', visibility: 'shared', isAllDay: true, startsAtUtc: null, endsAtUtc: null,
     timeZoneId: null, startDate: '2027-03-14', endDateExclusive: '2027-03-15',
     createdByUserId: 'example-user', createdAtUtc: '2027-01-01T00:00:00Z',
     updatedAtUtc: '2027-01-01T00:00:00Z', revision: 1, deletedAtUtc: null,

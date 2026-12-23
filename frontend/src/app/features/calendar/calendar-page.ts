@@ -11,6 +11,7 @@ import { CalendarEvent, CalendarEventRequest, CalendarService } from '../../core
 import { CalendarEventEditor } from './calendar-event-editor';
 import { draftFromEvent } from './calendar-event-draft';
 import { calendarColor, calendarColorLabel } from '../../core/services/calendar-colors';
+import { canViewCalendarEvent, isCalendarVisibility } from '../../core/services/calendar-visibility';
 import { canChangeDeletion, confirmsDeletionChange, matchesCalendarView } from './calendar-deletion';
 import type { CalendarDeletionAction } from './calendar-deletion';
 import {
@@ -63,6 +64,10 @@ export class CalendarPage {
   protected readonly changeError = signal('');
   protected readonly editorDay = signal<string | null>(null);
   protected readonly editingEvent = signal<CalendarEvent | null>(null);
+  protected canChangeVisibility(): boolean {
+    const event = this.editingEvent();
+    return this.userId !== null && (!event || event.createdByUserId === this.userId);
+  }
   protected readonly savingEvent = signal(false);
   protected readonly editorError = signal('');
   protected readonly reviewRequired = signal(false);
@@ -149,7 +154,8 @@ export class CalendarPage {
       finalize(() => this.loading.set(false))
     ).subscribe({
       next: events => {
-        this.events.set(events.filter(event => matchesCalendarView(event, current.id, deleted)));
+        this.events.set(events.filter(event => matchesCalendarView(event, current.id, deleted)
+          && canViewCalendarEvent(event, this.userId)));
         this.loaded.set(true);
       },
       error: error => this.handleError(error, true)
@@ -219,7 +225,8 @@ export class CalendarPage {
     const current = this.household();
     if (this.navigationBlocked() || this.recoveryOpen() || !current || !this.loaded()) return;
     const snapshot = this.events().find(item => item.id === event.id);
-    if (!snapshot || snapshot.householdId !== current.id || snapshot.deletedAtUtc !== null) return;
+    if (!snapshot || snapshot.householdId !== current.id || snapshot.deletedAtUtc !== null
+        || !canViewCalendarEvent(snapshot, this.userId)) return;
     if (this.zone() !== (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')) {
       this.notice.set('Your device time zone changed. Refresh the calendar before editing.');
       return;
@@ -258,6 +265,11 @@ export class CalendarPage {
     const target = this.editingEvent();
     if (request.expectedRevision !== (target?.revision ?? null)
         || (target && target.householdId !== current.id)) return;
+    if (!isCalendarVisibility(request.visibility)
+        || (target && request.visibility !== target.visibility && !this.canChangeVisibility())) {
+      this.editorError.set('Only the creator can change event visibility.');
+      return;
+    }
     this.editorError.set('');
     this.notice.set('');
     this.attemptedDay = this.requestDay(request);
@@ -279,7 +291,9 @@ export class CalendarPage {
         // date range after the server confirms the write.
         const day = this.requestDay(saved);
         if (saved.householdId !== current.id || saved.deletedAtUtc !== null || !day
-            || saved.color !== request.color
+            || saved.color !== request.color || saved.visibility !== request.visibility
+            || saved.createdByUserId !== (target?.createdByUserId ?? this.userId)
+            || !canViewCalendarEvent(saved, this.userId)
             || (target && (saved.id !== target.id || !Number.isSafeInteger(saved.revision) || saved.revision <= target.revision))) {
           this.markUncertain();
           return;
@@ -307,7 +321,7 @@ export class CalendarPage {
           this.reviewRequired.set(true);
           this.editorError.set('This event changed since you opened it. Review the calendar and reopen the event before editing again.');
         } else if (error.status === 400 || error.status === 422) {
-          this.editorError.set('The event details were rejected. Check the dates, times, title and color.');
+          this.editorError.set('The event details were rejected. Check the dates, times, title, color and visibility.');
         } else if (error.status === 429) {
           this.editorError.set('Too many requests. Wait a moment before trying again.');
         } else {
@@ -324,7 +338,8 @@ export class CalendarPage {
     if (!current || !this.loaded() || this.navigationBlocked()
         || this.recoveryOpen() !== (action === 'restore')) return;
     const snapshot = this.events().find(item => item.id === event.id);
-    if (!snapshot || !canChangeDeletion(snapshot, current.id, action)) {
+    if (!snapshot || !canChangeDeletion(snapshot, current.id, action)
+        || !canViewCalendarEvent(snapshot, this.userId)) {
       this.notice.set('This event cannot be changed. Refresh the calendar.');
       return;
     }
@@ -358,7 +373,8 @@ export class CalendarPage {
     const current = this.household();
     if (!target || !current || !this.loaded() || this.busy() || this.editorDay() !== null
         || this.recoveryOpen() !== (target.action === 'restore')
-        || !canChangeDeletion(target.event, current.id, target.action)) return;
+        || !canChangeDeletion(target.event, current.id, target.action)
+        || !canViewCalendarEvent(target.event, this.userId)) return;
     const { event, action } = target;
     this.changeError.set('');
     this.savingEvent.set(true);
@@ -370,7 +386,7 @@ export class CalendarPage {
       finalize(() => this.savingEvent.set(false))
     ).subscribe({
       next: saved => {
-        if (!confirmsDeletionChange(event, saved, action)) {
+        if (!confirmsDeletionChange(event, saved, action) || !canViewCalendarEvent(saved, this.userId)) {
           this.requireDeletionReview('The change could not be confirmed. Refresh before trying again.');
           return;
         }

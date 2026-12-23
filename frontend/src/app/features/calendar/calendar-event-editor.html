@@ -13,6 +13,24 @@
         }
       </select>
 
+      <label for="event-visibility">Visibility</label>
+      <select id="event-visibility" formControlName="visibility" aria-describedby="visibility-help">
+        <option value="shared">Shared with household</option>
+        <option value="private">Private — only me</option>
+      </select>
+      <p id="visibility-help" class="editor-help">
+        @if (!canChangeVisibility()) {
+          Only the creator can change visibility.
+        } @else if (form.controls.visibility.value === 'private') {
+          Only you can see and manage this event while you belong to this household.
+          @if (event()?.visibility === 'shared') {
+            People who already saw this shared event may still remember its details.
+          }
+        } @else {
+          Everyone with active household membership can see and edit this event.
+        }
+      </p>
+
       <label class="all-day-option">
         <input id="event-all-day" type="checkbox" formControlName="isAllDay" />
         All-day event

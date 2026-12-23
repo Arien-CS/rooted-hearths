@@ -548,3 +548,18 @@
   border: 1px solid var(--rh-border);
   background: var(--rh-calendar-color, var(--rh-accent));
 }
+
+.event-visibility-label {
+  font-size: .78rem;
+  color: var(--rh-muted);
+  white-space: nowrap;
+}
+
+.private-event-label {
+  font-weight: 600;
+  border: 1px solid var(--rh-border);
+  padding: 2px 7px;
+  border-radius: 5px;
+  color: var(--rh-text);
+  background: var(--rh-input);
+}

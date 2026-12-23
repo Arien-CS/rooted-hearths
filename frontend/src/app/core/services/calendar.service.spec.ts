@@ -13,7 +13,7 @@ describe('CalendarService', () => {
     startDate: '2027-03-01', endDateExclusive: '2027-04-01'
   };
   const body: CalendarEventRequest = {
-    title: 'Fictional event', description: null, location: null, color: 'sage', isAllDay: true,
+    title: 'Fictional event', description: null, location: null, color: 'sage', visibility: 'private', isAllDay: true,
     startsAtUtc: null, endsAtUtc: null, timeZoneId: null,
     startDate: '2027-03-14', endDateExclusive: '2027-03-15', expectedRevision: null
   };
@@ -64,7 +64,7 @@ describe('CalendarService', () => {
   });
 
   it('sends an edit with the expected revision after CSRF refresh', () => {
-    const edit: CalendarEventRequest = { ...body, color: 'rose', expectedRevision: 2 };
+    const edit: CalendarEventRequest = { ...body, color: 'rose', visibility: 'shared', expectedRevision: 2 };
     const url = base + '/example%20event';
     service.edit(household, 'example event', edit).subscribe();
     http.expectNone(url);

@@ -2,11 +2,11 @@
 
 ## Storage foundation
 
-The initial calendar is household-shared, with a separate event ID for each
-record. Personal visibility, recurrence, source metadata, source defaults and external
-calendar subscriptions will be implemented explicitly in later increments.
-The calendar API, day/week/month/agenda views and event creation, editing, deletion
-and recovery are implemented. Per-event colors are the current increment.
+The calendar stores household-bound events with a separate event ID for each
+record. The calendar API, day/week/month/agenda views, event creation, editing,
+deletion, recovery and per-event colors are implemented. Personal/shared
+visibility is the current increment. Recurrence, source metadata, source
+defaults and external calendar subscriptions remain later increments.
 
 - A timed event stores UTC start/end instants and its original IANA time-zone
   identifier. The API rejects unknown zones and normalizes incoming instants
@@ -32,8 +32,9 @@ Every list, read, mutation, restore and future real-time subscription must
 check the authenticated user's current active membership and the household's
 nondeleted status. Do not accept the active household preference, a caller-
 supplied actor ID or a historical membership as proof of authorization.
-Always scope queries by household ID and exclude soft-deleted rows unless an
-authorized recovery operation explicitly requests them. External sources and
+Always scope queries by household ID, apply the shared-or-creator visibility
+predicate, and exclude soft-deleted rows unless an authorized recovery
+operation explicitly requests them. External sources and
 their credentials will be modeled separately; no feed URLs or tokens belong
 in calendar event records.
 
@@ -45,7 +46,7 @@ updating the development database.
 
 All routes are relative to `/api/households/{id}/calendar/events`. All active
 household roles (Owner, Administrator and Member) can create, edit, delete
-and restore shared events. A revoked member or user outside the household
+and restore shared events. Private events require the creator's active membership. A revoked member or user outside the household
 receives 404, including for a household that has been soft-deleted. A missing
 session receives 401. The service locks the matching membership and household
 within the event-operation transaction to coordinate with membership revocation
@@ -228,3 +229,42 @@ User-specific and external-calendar default color preferences are separate
 future work; custom themes may remap swatch tokens without rewriting
 event records. Generate and review the additive `AddCalendarEventColors`
 migration before applying it to the development database.
+
+## Personal and shared visibility
+
+The additive `AddCalendarEventVisibility` migration adds a required,
+length-limited `visibility` column with a check constraint for `shared`
+and `private`. All existing events remain shared. New events default to
+shared, and the editor offers an explicit **Private — only me** choice.
+Create/edit requests may omit visibility or send null to preserve the
+entity default/current value; unknown keys are rejected. Responses return
+visibility on both active and deleted events.
+
+Private events remain associated with their original household. Only
+their authenticated creator, while an active member of a nondeleted
+household, can list, read, edit, delete or restore them. Owners and
+administrators do not have an override. The service applies a common
+database query predicate before ordering, counting/limiting results or
+checking a target revision. A valid direct request for another user's
+private event receives the same 404 as a missing event. The creator's
+membership revocation also removes their access until reinstatement.
+
+Shared events retain the existing collaborative permissions. Only an
+event's creator can change its visibility (403 for a noncreator trying to
+change a visible shared event); the creator ID never changes. Visibility
+changes are explicit revisioned, CSRF-protected edits. Delete/restore
+preserve visibility. Private cards, including recovery, display a written
+label, with private-specific confirmation wording. The client also rejects
+unknown visibility values and filters unexpectedly returned private events
+belonging to another user, as defense in depth, never as the authorization
+boundary.
+
+Changing shared to private prevents future authorized reads but cannot
+erase information another member already saw, including a previously
+loaded view before refresh. This is application-level access control,
+not end-to-end encryption against the server/database administrator.
+There is no account-wide personal calendar independent of households yet.
+Future dashboard aggregates, recurrence, export/import, reminders,
+integration synchronization and SignalR messages must enforce the same
+visibility rule, including counts, previews and notification contents.
+Do not publish sensitive metadata through household-wide messages.

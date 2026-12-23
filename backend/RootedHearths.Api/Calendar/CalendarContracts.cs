@@ -6,7 +6,7 @@ namespace RootedHearths.Api.Calendar;
 public sealed record CalendarEventRequest(
     string? Title, string? Description, string? Location, bool IsAllDay,
     string? StartsAtUtc, string? EndsAtUtc, string? TimeZoneId,
-    string? StartDate, string? EndDateExclusive, long? ExpectedRevision, string? Color = null);
+    string? StartDate, string? EndDateExclusive, long? ExpectedRevision, string? Color = null, string? Visibility = null);
 
 public sealed record CalendarRevisionRequest(long ExpectedRevision);
 
@@ -15,7 +15,8 @@ public sealed record CalendarEventDto(
     bool IsAllDay, DateTimeOffset? StartsAtUtc, DateTimeOffset? EndsAtUtc,
     string? TimeZoneId, DateOnly? StartDate, DateOnly? EndDateExclusive,
     Guid CreatedByUserId, DateTimeOffset CreatedAtUtc, DateTimeOffset UpdatedAtUtc,
-    long Revision, DateTimeOffset? DeletedAtUtc, string Color = CalendarEventColors.Default);
+    long Revision, DateTimeOffset? DeletedAtUtc, string Color = CalendarEventColors.Default,
+    string Visibility = CalendarEventVisibility.Shared);
 
 public sealed record CalendarRange(
     DateTimeOffset StartsAtUtc, DateTimeOffset EndsAtUtc,
@@ -79,7 +80,10 @@ public static class CalendarValidation
         // Omitted/null colors preserve the existing value (or the new entity
         // default), so older clients cannot accidentally reset a color.
         var color = request.Color ?? item.Color;
-        if (!CalendarEventColors.IsAllowed(color))
+        // Only the service authorizes changes in visibility. Validation keeps
+        // omitted values intact and rejects unrecognized visibility keys.
+        var visibility = request.Visibility ?? item.Visibility;
+        if (!CalendarEventColors.IsAllowed(color) || !CalendarEventVisibility.IsAllowed(visibility))
             return false;
         if (string.IsNullOrWhiteSpace(title) || title.Length > 160
             || description is { Length: > 4000 } || location is { Length: > 300 }
@@ -118,6 +122,7 @@ public static class CalendarValidation
         item.Description = string.IsNullOrEmpty(description) ? null : description;
         item.Location = string.IsNullOrEmpty(location) ? null : location;
         item.Color = color;
+        item.Visibility = visibility;
         item.IsAllDay = request.IsAllDay;
         item.StartsAtUtc = startsAt;
         item.EndsAtUtc = endsAt;

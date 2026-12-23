@@ -12,6 +12,7 @@ public sealed class CalendarEvent
     public string? Description { get; set; }
     public string? Location { get; set; }
     public string Color { get; set; } = CalendarEventColors.Default;
+    public string Visibility { get; set; } = CalendarEventVisibility.Shared;
 
     // Timed events use UTC instants and the original time zone.
     // All-day events instead use dates, with an exclusive end.

@@ -182,6 +182,7 @@ public class CalendarIntegrationTests
             Assert.Equal(fixture.HouseholdId, timed.HouseholdId);
             Assert.Equal(1L, timed.Revision);
             Assert.Equal(CalendarEventColors.Default, timed.Color);
+            Assert.Equal(CalendarEventVisibility.Shared, timed.Visibility);
             var eventUrl = url + "/" + timed.Id;
 
             var allDay = await BodyAsync(await SendAsync(owner, HttpMethod.Post, url,
@@ -277,6 +278,171 @@ public class CalendarIntegrationTests
             await ExpectAsync(await owner.GetAsync(url + Window), HttpStatusCode.NotFound);
             await ExpectAsync(await SendAsync(owner, HttpMethod.Post, eventUrl + "/delete",
                 new CalendarRevisionRequest(4)), HttpStatusCode.NotFound);
+        }
+        finally
+        {
+            await CleanupAsync(factory, fixture);
+        }
+    }
+
+    [Fact]
+    public async Task Calendar_PrivateEventsAreCreatorOnlyAcrossListsReadsWritesAndRecovery()
+    {
+        using var root = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(root);
+        using var owner = Client(factory);
+        using var member = Client(factory);
+        using var outsider = Client(factory);
+        var fixture = await SeedAsync(factory);
+        var url = Base(fixture.HouseholdId);
+
+        try
+        {
+            await SignInAsync(owner, fixture.Owner.Email!);
+            await SignInAsync(member, fixture.Member.Email!);
+            await SignInAsync(outsider, fixture.Outsider.Email!);
+
+            await ExpectAsync(await SendAsync(member, HttpMethod.Post, url,
+                Timed() with { Visibility = "public" }), HttpStatusCode.BadRequest);
+            var personal = await BodyAsync(await SendAsync(member, HttpMethod.Post, url,
+                Timed() with { Title = "Private fictional member event", Visibility = "private", Color = "rose" }),
+                HttpStatusCode.Created);
+            Assert.Equal(fixture.Member.Id, personal.CreatedByUserId);
+            Assert.Equal("private", personal.Visibility);
+            var personalUrl = url + "/" + personal.Id;
+
+            var ownerPersonal = await BodyAsync(await SendAsync(owner, HttpMethod.Post, url,
+                new CalendarEventRequest("Private fictional all-day event", null, null, true,
+                    null, null, null, "2027-03-14", "2027-03-15", null, Visibility: "private")),
+                HttpStatusCode.Created);
+            var ownerPersonalUrl = url + "/" + ownerPersonal.Id;
+
+            var shared = await BodyAsync(await SendAsync(member, HttpMethod.Post, url, Timed()),
+                HttpStatusCode.Created);
+            var sharedUrl = url + "/" + shared.Id;
+            Assert.Equal("shared", shared.Visibility);
+
+            var ownerList = await ListAsync(owner, url + Window);
+            Assert.Equal(2, ownerList.Length);
+            Assert.Contains(ownerList, e => e.Id == shared.Id);
+            Assert.Contains(ownerList, e => e.Id == ownerPersonal.Id && e.Visibility == "private");
+            Assert.DoesNotContain(ownerList, e => e.Id == personal.Id);
+            var memberList = await ListAsync(member, url + Window);
+            Assert.Equal(2, memberList.Length);
+            Assert.Contains(memberList, e => e.Id == personal.Id && e.Visibility == "private");
+            Assert.DoesNotContain(memberList, e => e.Id == ownerPersonal.Id);
+
+            Assert.Equal("private", (await BodyAsync(await member.GetAsync(personalUrl),
+                HttpStatusCode.OK)).Visibility);
+            await ExpectAsync(await owner.GetAsync(personalUrl), HttpStatusCode.NotFound);
+            await ExpectAsync(await member.GetAsync(ownerPersonalUrl), HttpStatusCode.NotFound);
+            await ExpectAsync(await outsider.GetAsync(personalUrl), HttpStatusCode.NotFound);
+            await ExpectAsync(await outsider.GetAsync(Base(fixture.OtherHouseholdId) + "/" + personal.Id),
+                HttpStatusCode.NotFound);
+
+            // A guessed ID and even the exact revision cannot bypass visibility.
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Put, personalUrl,
+                Timed() with { ExpectedRevision = 1, Visibility = "shared" }), HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Put, personalUrl,
+                Timed() with { ExpectedRevision = 999, Visibility = "shared" }), HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Post, personalUrl + "/delete",
+                new CalendarRevisionRequest(1)), HttpStatusCode.NotFound);
+
+            // An owner may still edit shared contents, but not change its creator's visibility.
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Put, sharedUrl,
+                Timed() with { ExpectedRevision = 1, Visibility = "private" }), HttpStatusCode.Forbidden);
+            var sharedEdit = await BodyAsync(await SendAsync(owner, HttpMethod.Put, sharedUrl,
+                Timed() with { ExpectedRevision = 1, Title = "Shared update" }), HttpStatusCode.OK);
+            Assert.Equal("shared", sharedEdit.Visibility);
+            Assert.Equal(fixture.Member.Id, sharedEdit.CreatedByUserId);
+
+            await using (var scope = factory.Services.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+                var violation = await Assert.ThrowsAsync<PostgresException>(() =>
+                    db.CalendarEvents.Where(e => e.Id == personal.Id)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(e => e.Visibility, "unknown")));
+                Assert.Equal(PostgresErrorCodes.CheckViolation, violation.SqlState);
+                Assert.Equal("ck_calendar_event_visibility", violation.ConstraintName);
+            }
+
+            // Null or omitted visibility (older clients) must not publish an event.
+            var privateEdit = await BodyAsync(await SendAsync(member, HttpMethod.Put, personalUrl,
+                Timed() with { ExpectedRevision = 1, Title = "Private edit" }), HttpStatusCode.OK);
+            Assert.Equal("private", privateEdit.Visibility);
+            Assert.Equal("rose", privateEdit.Color);
+            await ExpectAsync(await SendAsync(member, HttpMethod.Put, personalUrl,
+                Timed() with { ExpectedRevision = 1, Visibility = "shared" }), HttpStatusCode.Conflict);
+            await ExpectAsync(await SendAsync(member, HttpMethod.Put, personalUrl,
+                Timed() with { ExpectedRevision = 2, Visibility = "shared" }, false), HttpStatusCode.BadRequest);
+
+            var deleted = await BodyAsync(await SendAsync(member, HttpMethod.Post, personalUrl + "/delete",
+                new CalendarRevisionRequest(2)), HttpStatusCode.OK);
+            Assert.Equal("private", deleted.Visibility);
+            Assert.NotNull(deleted.DeletedAtUtc);
+            Assert.DoesNotContain(await ListAsync(member, url + Window), e => e.Id == personal.Id);
+            Assert.Empty(await ListAsync(owner, url + Window + "&deleted=true"));
+            Assert.Equal(personal.Id, Assert.Single(await ListAsync(member, url + Window + "&deleted=true")).Id);
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Post, personalUrl + "/restore",
+                new CalendarRevisionRequest(3)), HttpStatusCode.NotFound);
+
+            var restored = await BodyAsync(await SendAsync(member, HttpMethod.Post, personalUrl + "/restore",
+                new CalendarRevisionRequest(3)), HttpStatusCode.OK);
+            Assert.Equal("private", restored.Visibility);
+            Assert.Null(restored.DeletedAtUtc);
+            await ExpectAsync(await owner.GetAsync(personalUrl), HttpStatusCode.NotFound);
+
+            // Sharing and unsharing are explicit creator-controlled revisioned edits.
+            var published = await BodyAsync(await SendAsync(member, HttpMethod.Put, personalUrl,
+                Timed() with { ExpectedRevision = 4, Visibility = "shared" }), HttpStatusCode.OK);
+            Assert.Equal("shared", published.Visibility);
+            Assert.Contains(await ListAsync(owner, url + Window), e => e.Id == personal.Id);
+            Assert.Equal("shared", (await BodyAsync(await owner.GetAsync(personalUrl), HttpStatusCode.OK)).Visibility);
+            var hiddenAgain = await BodyAsync(await SendAsync(member, HttpMethod.Put, personalUrl,
+                Timed() with { ExpectedRevision = 5, Visibility = "private" }), HttpStatusCode.OK);
+            Assert.Equal("private", hiddenAgain.Visibility);
+            Assert.DoesNotContain(await ListAsync(owner, url + Window), e => e.Id == personal.Id);
+            await ExpectAsync(await owner.GetAsync(personalUrl), HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Put, personalUrl,
+                Timed() with { ExpectedRevision = 5, Visibility = "shared" }), HttpStatusCode.NotFound);
+
+            // Neither administrator nor owner privileges override personal privacy,
+            // and even a private event's creator must retain active membership.
+            await using (var scope = factory.Services.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+                var membership = await db.HouseholdMemberships.SingleAsync(m =>
+                    m.HouseholdId == fixture.HouseholdId && m.UserId == fixture.Member.Id);
+                membership.Role = HouseholdRole.Administrator;
+                await db.SaveChangesAsync();
+            }
+            await ExpectAsync(await member.GetAsync(ownerPersonalUrl), HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(member, HttpMethod.Post, ownerPersonalUrl + "/delete",
+                new CalendarRevisionRequest(1)), HttpStatusCode.NotFound);
+
+            await using (var scope = factory.Services.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+                var membership = await db.HouseholdMemberships.SingleAsync(m =>
+                    m.HouseholdId == fixture.HouseholdId && m.UserId == fixture.Member.Id);
+                membership.Status = MembershipStatus.Revoked;
+                await db.SaveChangesAsync();
+            }
+            await ExpectAsync(await member.GetAsync(url + Window), HttpStatusCode.NotFound);
+            await ExpectAsync(await member.GetAsync(personalUrl), HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(member, HttpMethod.Post, personalUrl + "/delete",
+                new CalendarRevisionRequest(6)), HttpStatusCode.NotFound);
+
+            await using (var scope = factory.Services.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+                var household = await db.Households.SingleAsync(h => h.Id == fixture.HouseholdId);
+                household.DeletedAtUtc = DateTimeOffset.UtcNow;
+                household.DeletedByUserId = fixture.Owner.Id;
+                await db.SaveChangesAsync();
+            }
+            await ExpectAsync(await owner.GetAsync(ownerPersonalUrl), HttpStatusCode.NotFound);
+            await ExpectAsync(await owner.GetAsync(url + Window + "&deleted=true"), HttpStatusCode.NotFound);
         }
         finally
         {

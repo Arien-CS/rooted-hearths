@@ -55,6 +55,15 @@ select {
   border-radius: 10px;
 }
 
+#event-visibility {
+  border-left: 1px solid var(--rh-border);
+}
+
+#event-visibility:disabled {
+  cursor: not-allowed;
+  opacity: .75;
+}
+
 textarea:focus-visible,
 select:focus-visible {
   outline: 3px solid var(--rh-focus);

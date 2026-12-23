@@ -21,6 +21,8 @@ export function confirmsDeletionChange(
   original: CalendarEvent, saved: CalendarEvent, action: CalendarDeletionAction
 ): boolean {
   return saved.id === original.id
+    && saved.visibility === original.visibility
+    && saved.createdByUserId === original.createdByUserId
     && matchesCalendarView(saved, original.householdId, action === 'delete')
     && Number.isSafeInteger(saved.revision) && saved.revision > original.revision;
 }

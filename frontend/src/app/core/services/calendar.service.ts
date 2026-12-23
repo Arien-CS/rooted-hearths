@@ -3,6 +3,7 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, switchMap } from 'rxjs';
 import { AuthService } from './auth.service';
 import type { CalendarColor } from './calendar-colors';
+import type { CalendarVisibility } from './calendar-visibility';
 
 export interface CalendarEvent {
   id: string;
@@ -11,6 +12,7 @@ export interface CalendarEvent {
   description: string | null;
   location: string | null;
   color: CalendarColor;
+  visibility: CalendarVisibility;
   isAllDay: boolean;
   startsAtUtc: string | null;
   endsAtUtc: string | null;
@@ -36,6 +38,7 @@ export interface CalendarEventRequest {
   description: string | null;
   location: string | null;
   color: CalendarColor;
+  visibility: CalendarVisibility;
   isAllDay: boolean;
   startsAtUtc: string | null;
   endsAtUtc: string | null;

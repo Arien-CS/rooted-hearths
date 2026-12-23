@@ -31,7 +31,7 @@ describe('CalendarPage', () => {
     const now = new Date();
     return {
       id: 'event-1', householdId: household.id, title: 'Fictional shared event',
-      description: 'Fictional description', location: 'Fictional location', color: 'default', isAllDay: true,
+      description: 'Fictional description', location: 'Fictional location', color: 'default', visibility: 'shared', isAllDay: true,
       startsAtUtc: null, endsAtUtc: null, timeZoneId: null,
       startDate: localDateKey(now), endDateExclusive: localDateKey(nextDate(now)),
       createdByUserId: userId, createdAtUtc: now.toISOString(), updatedAtUtc: now.toISOString(),
@@ -922,6 +922,109 @@ describe('CalendarPage', () => {
     click('.edit-event');
     selectColor('rose');
     edit.mockReturnValue(of(currentEvent({ revision: 2, color: 'default' })));
+    submitEvent();
+    expect(fixture.nativeElement.textContent).toContain('save could not be confirmed');
+    expect(fixture.nativeElement.querySelector('.event-save').disabled).toBe(true);
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+
+  function selectVisibility(value: string): void {
+    const field = fixture.nativeElement.querySelector('#event-visibility') as HTMLSelectElement;
+    field.value = value;
+    field.dispatchEvent(new Event('change', { bubbles: true }));
+    fixture.detectChanges();
+  }
+
+  it('creates a private event explicitly, sends the visibility, and labels it in all views', () => {
+    render();
+    click('.create-event');
+    expect(fixture.nativeElement.querySelector('#event-visibility').value).toBe('shared');
+    selectVisibility('private');
+    expect(fixture.nativeElement.querySelector('#visibility-help').textContent).toContain('Only you');
+    click('#event-all-day');
+    setInput('#event-title', 'Fictional personal event');
+    const saved = currentEvent({ visibility: 'private', title: 'Fictional personal event' });
+    create.mockReturnValue(of(saved));
+    list.mockReturnValue(of([saved]));
+    submitEvent();
+    expect(create).toHaveBeenCalledWith(household.id, expect.objectContaining({ visibility: 'private' }));
+    expect(fixture.nativeElement.querySelector('.event-preview').textContent).toContain('Private:');
+    for (const selector of ['.selected-day-events', '.month-agenda', '.day-schedule', '.week-schedule']) {
+      if (selector === '.month-agenda') click('.agenda-view');
+      if (selector === '.day-schedule') click('.day-view');
+      if (selector === '.week-schedule') click('.week-view');
+      expect(fixture.nativeElement.querySelector(selector + ' .event-visibility-label').textContent).toBe('Private');
+    }
+    list.mockReturnValue(of([deletedEvent({ visibility: 'private' })]));
+    click('.deleted-events-toggle');
+    expect(fixture.nativeElement.querySelector('.deleted-event-list .event-visibility-label').textContent).toBe('Private');
+    click('.restore-event');
+    expect(fixture.nativeElement.querySelector('.event-confirmation').textContent)
+      .toContain('remain visible only to you');
+  });
+
+  it('keeps another member’s private events and unknown visibility out of all rendered data', () => {
+    const personal = currentEvent({ id: 'mine', title: 'My private event', visibility: 'private' });
+    const otherPrivate = currentEvent({
+      id: 'someone-else', title: 'Unexpected private title', visibility: 'private', createdByUserId: 'another-user'
+    });
+    const malformed = currentEvent({ id: 'invalid', title: 'Unexpected invalid title', visibility: undefined! });
+    list.mockReturnValue(of([currentEvent(), personal, otherPrivate, malformed]));
+    render();
+    expect(fixture.nativeElement.textContent).toContain('My private event');
+    expect(fixture.nativeElement.textContent).not.toContain('Unexpected private title');
+    expect(fixture.nativeElement.textContent).not.toContain('Unexpected invalid title');
+    click('.agenda-view');
+    expect(fixture.nativeElement.querySelectorAll('.month-agenda .calendar-event')).toHaveLength(2);
+    list.mockReturnValue(of([
+      deletedEvent({ id: personal.id, title: personal.title, visibility: 'private' }),
+      deletedEvent({ id: otherPrivate.id, title: otherPrivate.title, visibility: 'private', createdByUserId: 'another-user' })
+    ]));
+    click('.deleted-events-toggle');
+    expect(fixture.nativeElement.querySelectorAll('.deleted-event-list .calendar-event')).toHaveLength(1);
+    expect(fixture.nativeElement.textContent).not.toContain('Unexpected private title');
+  });
+
+  it('prefills private visibility and lets the creator explicitly share an existing event', () => {
+    const original = currentEvent({ visibility: 'private', revision: 3 });
+    list.mockReturnValue(of([original]));
+    render();
+    click('.edit-event');
+    expect(fixture.nativeElement.querySelector('#event-visibility').value).toBe('private');
+    expect(fixture.nativeElement.querySelector('#event-visibility').disabled).toBe(false);
+    selectVisibility('shared');
+    const saved = currentEvent({ visibility: 'shared', revision: 4 });
+    edit.mockReturnValue(of(saved));
+    list.mockReturnValue(of([saved]));
+    submitEvent();
+    expect(edit).toHaveBeenCalledWith(household.id, original.id,
+      expect.objectContaining({ visibility: 'shared', expectedRevision: 3 }));
+    expect(fixture.nativeElement.querySelector('.event-visibility-label').textContent).toBe('Shared');
+  });
+
+  it('locks visibility for another creator’s shared event without blocking ordinary edits', () => {
+    const original = currentEvent({ createdByUserId: 'another-member' });
+    list.mockReturnValue(of([original]));
+    render();
+    click('.edit-event');
+    expect(fixture.nativeElement.querySelector('#event-visibility').disabled).toBe(true);
+    expect(fixture.nativeElement.querySelector('#visibility-help').textContent).toContain('Only the creator');
+    setInput('#event-title', 'Shared update');
+    const saved = { ...original, title: 'Shared update', revision: 2 };
+    edit.mockReturnValue(of(saved));
+    list.mockReturnValue(of([saved]));
+    submitEvent();
+    expect(edit).toHaveBeenCalledWith(household.id, original.id,
+      expect.objectContaining({ title: 'Shared update', visibility: 'shared', expectedRevision: 1 }));
+    expect(fixture.nativeElement.textContent).toContain('Event updated.');
+  });
+
+  it('requires review if a save response does not confirm privacy', () => {
+    render();
+    click('.edit-event');
+    selectVisibility('private');
+    edit.mockReturnValue(of(currentEvent({ visibility: 'shared', revision: 2 })));
     submitEvent();
     expect(fixture.nativeElement.textContent).toContain('save could not be confirmed');
     expect(fixture.nativeElement.querySelector('.event-save').disabled).toBe(true);

@@ -5,7 +5,7 @@ describe('calendar deletion state', () => {
   const deletedAt = '2027-01-01T00:00:00Z';
   const original: CalendarEvent = {
     id: 'fictional-event', householdId: 'home-1', title: 'Fictional event',
-    description: null, location: null, color: 'sage', isAllDay: true,
+    description: null, location: null, color: 'sage', visibility: 'shared', isAllDay: true,
     startsAtUtc: null, endsAtUtc: null, timeZoneId: null,
     startDate: '2027-01-05', endDateExclusive: '2027-01-06',
     createdByUserId: 'example-user', createdAtUtc: deletedAt, updatedAtUtc: deletedAt,
@@ -43,4 +43,15 @@ describe('calendar deletion state', () => {
     expect(confirmsDeletionChange(original, { ...original, revision: 2 }, 'delete')).toBe(false);
     expect(confirmsDeletionChange(deleted, { ...deleted, revision: 3 }, 'restore')).toBe(false);
   });
+
+  it('never accepts a deletion or recovery response that changes visibility or creator', () => {
+    const privateEvent: CalendarEvent = { ...original, visibility: 'private' };
+    const privateDeleted: CalendarEvent = { ...deleted, visibility: 'private' };
+    expect(confirmsDeletionChange(privateEvent, privateDeleted, 'delete')).toBe(true);
+    expect(confirmsDeletionChange(privateEvent, deleted, 'delete')).toBe(false);
+    expect(confirmsDeletionChange(privateDeleted, { ...original, revision: 3 }, 'restore')).toBe(false);
+    expect(confirmsDeletionChange(privateDeleted,
+      { ...privateEvent, revision: 3, createdByUserId: 'different-user' }, 'restore')).toBe(false);
+  });
+
 });

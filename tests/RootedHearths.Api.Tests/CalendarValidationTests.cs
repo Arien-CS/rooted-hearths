@@ -122,4 +122,40 @@ public class CalendarValidationTests
         Assert.Equal(CalendarEventColors.Default, item.Color);
     }
 
+    [Theory]
+    [InlineData("shared")]
+    [InlineData("private")]
+    public void CalendarVisibility_RecognizedValuesArePersisted(string visibility)
+    {
+        var item = new CalendarEvent();
+        Assert.True(CalendarValidation.TryApply(item, Timed() with { Visibility = visibility }));
+        Assert.Equal(visibility, item.Visibility);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("Private")]
+    [InlineData(" private ")]
+    [InlineData("public")]
+    [InlineData("unknown")]
+    public void CalendarVisibility_RejectsInvalidValuesBeforeChangingEvent(string visibility)
+    {
+        var item = new CalendarEvent { Title = "Original", Visibility = CalendarEventVisibility.Private };
+        Assert.False(CalendarValidation.TryApply(item, Timed() with { Visibility = visibility }));
+        Assert.Equal("Original", item.Title);
+        Assert.Equal(CalendarEventVisibility.Private, item.Visibility);
+    }
+
+    [Fact]
+    public void CalendarVisibility_OmittedOrNullNeverPublishesAnExistingPrivateEvent()
+    {
+        var item = new CalendarEvent();
+        Assert.True(CalendarValidation.TryApply(item, Timed()));
+        Assert.Equal(CalendarEventVisibility.Shared, item.Visibility);
+        Assert.True(CalendarValidation.TryApply(item, Timed() with { Visibility = CalendarEventVisibility.Private }));
+        Assert.True(CalendarValidation.TryApply(item, Timed() with { Title = "Older client edit", Visibility = null }));
+        Assert.Equal(CalendarEventVisibility.Private, item.Visibility);
+        Assert.True(CalendarValidation.TryApply(item, Timed() with { Visibility = CalendarEventVisibility.Shared }));
+        Assert.Equal(CalendarEventVisibility.Shared, item.Visibility);
+    }
 }
