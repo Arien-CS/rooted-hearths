@@ -1,9 +1,9 @@
 <section class="editor-card" aria-labelledby="event-editor-title">
-  <h3 id="event-editor-title">New event</h3>
+  <h3 id="event-editor-title">{{ event() ? 'Edit event' : 'New event' }}</h3>
   <form [formGroup]="form" novalidate (submit)="$event.preventDefault(); submit()">
-    <fieldset [disabled]="saving() || uncertain()">
+    <fieldset [disabled]="saving() || reviewRequired()">
       <label for="event-title">Title</label>
-      <input id="event-title" type="text" formControlName="title" maxlength="160" required />
+      <input #titleField id="event-title" type="text" formControlName="title" maxlength="160" required />
 
       <label class="all-day-option">
         <input id="event-all-day" type="checkbox" formControlName="isAllDay" />
@@ -33,7 +33,11 @@
         }
       </div>
       @if (!form.controls.isAllDay.value) {
-        <p class="editor-help">Times are in {{ zone() }}.</p>
+        <p class="editor-help">Times are in {{ zone() }}.
+          @if (event() && !event()?.isAllDay) {
+            Unchanged times are preserved. Rescheduling records your current time zone.
+          }
+        </p>
       }
 
       <label for="event-location">Location (optional)</label>
@@ -51,10 +55,10 @@
     }
     <div class="editor-actions">
       <button type="button" class="editor-cancel" [disabled]="saving()" (click)="cancel.emit()">
-        {{ uncertain() ? 'Review calendar' : 'Cancel' }}
+        {{ reviewRequired() ? 'Review calendar' : 'Cancel' }}
       </button>
-      <button type="submit" class="event-save" [disabled]="saving() || uncertain()">
-        {{ saving() ? 'Saving...' : 'Create event' }}
+      <button type="submit" class="event-save" [disabled]="saving() || reviewRequired()">
+        {{ saving() ? 'Saving...' : (event() ? 'Save changes' : 'Create event') }}
       </button>
     </div>
   </form>

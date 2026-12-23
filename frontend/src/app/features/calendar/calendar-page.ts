@@ -8,6 +8,7 @@ import { HouseholdSelectionService } from '../../core/services/household-selecti
 import { HouseholdService, HouseholdSummary } from '../../core/services/household.service';
 import { CalendarEvent, CalendarEventRequest, CalendarService } from '../../core/services/calendar.service';
 import { CalendarEventEditor } from './calendar-event-editor';
+import { draftFromEvent } from './calendar-event-draft';
 import {
   eventOrder, eventTimeLabel, localDate, localDateKey, monthDays, monthRange, monthStart, shiftMonth
 } from './calendar-dates';
@@ -44,9 +45,10 @@ export class CalendarPage {
   protected readonly selectedDay = signal(localDateKey(new Date()));
   protected readonly view = signal<'month' | 'agenda'>('month');
   protected readonly editorDay = signal<string | null>(null);
+  protected readonly editingEvent = signal<CalendarEvent | null>(null);
   protected readonly savingEvent = signal(false);
-  protected readonly creationError = signal('');
-  protected readonly creationUncertain = signal(false);
+  protected readonly editorError = signal('');
+  protected readonly reviewRequired = signal(false);
   protected readonly notice = signal('');
   private attemptedDay: string | null = null;
   protected readonly busy = computed(() => this.contextLoading() || this.loading() || this.savingEvent());
@@ -171,62 +173,111 @@ export class CalendarPage {
   protected openCreate(): void {
     if (this.navigationBlocked() || !this.household() || !this.loaded()) return;
     this.notice.set('');
-    this.creationError.set('');
-    this.creationUncertain.set(false);
+    this.editorError.set('');
+    this.reviewRequired.set(false);
     this.attemptedDay = null;
+    this.editingEvent.set(null);
     this.editorDay.set(this.selectedDay());
   }
 
-  protected cancelCreate(): void {
+  protected openEdit(event: CalendarEvent): void {
+    const current = this.household();
+    if (this.navigationBlocked() || !current || !this.loaded()) return;
+    const snapshot = this.events().find(item => item.id === event.id);
+    if (!snapshot || snapshot.householdId !== current.id || snapshot.deletedAtUtc !== null) return;
+    if (this.zone() !== (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')) {
+      this.notice.set('Your device time zone changed. Refresh the calendar before editing.');
+      return;
+    }
+    const draft = draftFromEvent(snapshot);
+    if (!draft) {
+      this.notice.set('This event cannot be edited. Refresh the calendar.');
+      return;
+    }
+    this.notice.set('');
+    this.editorError.set('');
+    this.reviewRequired.set(false);
+    this.attemptedDay = null;
+    this.editingEvent.set(snapshot);
+    this.editorDay.set(draft.startDate);
+  }
+
+  protected cancelEditor(): void {
     if (this.savingEvent()) return;
-    const uncertain = this.creationUncertain();
+    const review = this.reviewRequired();
     const attemptedDay = this.attemptedDay;
+    const edit = this.editingEvent() !== null;
     this.closeEditor();
-    if (uncertain && attemptedDay) {
+    if (review && attemptedDay) {
       this.showEventDay(attemptedDay);
-      this.notice.set('The previous save could not be confirmed. Check this calendar before creating another event.');
+      this.notice.set(edit
+        ? 'Check this calendar and reopen the event before editing again.'
+        : 'The previous save could not be confirmed. Check this calendar before creating another event.');
       this.loadContext();
     }
   }
 
-  protected createEvent(request: CalendarEventRequest): void {
+  protected saveEvent(request: CalendarEventRequest): void {
     const current = this.household();
-    if (!current || !this.loaded() || this.busy() || !this.editorDay() || this.creationUncertain()) return;
-    this.creationError.set('');
+    if (!current || !this.loaded() || this.busy() || !this.editorDay() || this.reviewRequired()) return;
+    const target = this.editingEvent();
+    if (request.expectedRevision !== (target?.revision ?? null)
+        || (target && target.householdId !== current.id)) return;
+    this.editorError.set('');
     this.notice.set('');
     this.attemptedDay = this.requestDay(request);
     if (!this.attemptedDay) {
-      this.creationError.set('Select a valid event date.');
+      this.editorError.set('Select a valid event date.');
       return;
     }
     this.savingEvent.set(true);
 
-    this.calendar.create(current.id, request).pipe(
+    const operation = target
+      ? this.calendar.edit(current.id, target.id, request)
+      : this.calendar.create(current.id, request);
+    operation.pipe(
       takeUntilDestroyed(this.destroyRef),
       finalize(() => this.savingEvent.set(false))
     ).subscribe({
-      next: created => {
+      next: saved => {
         // Do not optimistically display response data; reload the authorized
         // month after the server confirms the write.
-        const day = this.requestDay(created);
-        if (created.householdId !== current.id || created.deletedAtUtc !== null || !day) {
+        const day = this.requestDay(saved);
+        if (saved.householdId !== current.id || saved.deletedAtUtc !== null || !day
+            || (target && (saved.id !== target.id || !Number.isSafeInteger(saved.revision) || saved.revision <= target.revision))) {
           this.markUncertain();
           return;
         }
         this.closeEditor();
         this.showEventDay(day);
-        this.view.set('month');
-        this.notice.set('Event created.');
+        if (!target) this.view.set('month');
+        this.notice.set(target ? 'Event updated.' : 'Event created.');
         this.loadEvents();
       },
       error: (error: HttpErrorResponse) => {
-        if ([401, 403, 404].includes(error.status)) {
+        if (target && error.status === 404) {
+          // Missing event and revoked membership are deliberately indistinguishable.
+          // Clear private content, but retain the non-authoritative selection
+          // until Refresh checks current memberships (the event alone may be gone).
+          this.closeEditor();
+          this.events.set([]);
+          this.loaded.set(false);
+          this.household.set(null);
+          this.contextLoaded.set(false);
+          this.error.set('This event or household is no longer available. Refresh the calendar.');
+        } else if ([401, 403, 404].includes(error.status)) {
           this.closeEditor();
           this.handleError(error, true);
+        } else if (target && error.status === 409) {
+          // A stale snapshot must never be retried with a newer revision
+          // without the user seeing that newer event first.
+          this.attemptedDay = this.requestDay(target) ?? this.attemptedDay;
+          this.reviewRequired.set(true);
+          this.editorError.set('This event changed since you opened it. Review the calendar and reopen the event before editing again.');
         } else if (error.status === 400 || error.status === 422) {
-          this.creationError.set('The event details were rejected. Check the dates, times and title.');
+          this.editorError.set('The event details were rejected. Check the dates, times and title.');
         } else if (error.status === 429) {
-          this.creationError.set('Too many requests. Wait a moment before trying again.');
+          this.editorError.set('Too many requests. Wait a moment before trying again.');
         } else {
           this.markUncertain();
         }
@@ -246,14 +297,17 @@ export class CalendarPage {
   }
 
   private markUncertain(): void {
-    this.creationUncertain.set(true);
-    this.creationError.set('The save could not be confirmed. Review the calendar before trying again to avoid a duplicate.');
+    this.reviewRequired.set(true);
+    this.editorError.set(this.editingEvent()
+      ? 'The save could not be confirmed. Review the calendar and reopen the event before editing again.'
+      : 'The save could not be confirmed. Review the calendar before trying again to avoid a duplicate.');
   }
 
   private closeEditor(): void {
     this.editorDay.set(null);
-    this.creationUncertain.set(false);
-    this.creationError.set('');
+    this.editingEvent.set(null);
+    this.reviewRequired.set(false);
+    this.editorError.set('');
     this.attemptedDay = null;
   }
 

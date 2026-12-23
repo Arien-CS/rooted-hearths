@@ -22,6 +22,7 @@ describe('CalendarPage', () => {
   const clearSelection = vi.fn();
   const list = vi.fn();
   const create = vi.fn();
+  const edit = vi.fn();
   const navigateByUrl = vi.fn();
 
   function currentEvent(overrides: Partial<CalendarEvent> = {}): CalendarEvent {
@@ -43,6 +44,7 @@ describe('CalendarPage', () => {
     getSelection.mockReturnValue(household.id);
     list.mockReturnValue(of([currentEvent()]));
     create.mockReturnValue(of(currentEvent()));
+    edit.mockReturnValue(of(currentEvent({ revision: 2 })));
     navigateByUrl.mockResolvedValue(true);
     await TestBed.configureTestingModule({
       imports: [CalendarPage],
@@ -50,7 +52,7 @@ describe('CalendarPage', () => {
         { provide: AuthService, useValue: { getSession } },
         { provide: HouseholdService, useValue: { getHouseholds } },
         { provide: HouseholdSelectionService, useValue: { getSelection, saveSelection, clearSelection } },
-        { provide: CalendarService, useValue: { list, create } },
+        { provide: CalendarService, useValue: { list, create, edit } },
         { provide: Router, useValue: { navigateByUrl } }
       ]
     }).compileComponents();
@@ -291,6 +293,177 @@ describe('CalendarPage', () => {
     expect(create).not.toHaveBeenCalled();
     expect(fixture.nativeElement.querySelector('app-calendar-event-editor')).toBeNull();
     expect(fixture.nativeElement.querySelector('.month-next').disabled).toBe(false);
+  });
+
+
+  it('prefills event details and sends the original revision to the edit operation', () => {
+    const original = currentEvent({ revision: 3 });
+    list.mockReturnValue(of([original]));
+    render();
+    click('.selected-day-events .edit-event');
+    expect(fixture.nativeElement.querySelector('#event-editor-title').textContent).toContain('Edit event');
+    expect(fixture.nativeElement.querySelector('#event-title').value).toBe(original.title);
+    expect(fixture.nativeElement.querySelector('#event-description').value).toBe(original.description);
+    expect(fixture.nativeElement.querySelector('#event-location').value).toBe(original.location);
+    expect(fixture.nativeElement.querySelector('#event-all-day').checked).toBe(true);
+    expect(fixture.nativeElement.querySelector('#event-start-date').value).toBe(original.startDate);
+    expect(fixture.nativeElement.querySelector('#event-end-date').value).toBe(original.startDate);
+    setInput('#event-title', 'Updated event');
+    const saved = { ...original, title: 'Updated event', revision: 4 };
+    edit.mockReturnValue(of(saved));
+    list.mockReturnValue(of([saved]));
+    submitEvent();
+    expect(edit).toHaveBeenCalledWith(household.id, original.id, expect.objectContaining({
+      title: saved.title, expectedRevision: 3, startDate: original.startDate,
+      endDateExclusive: original.endDateExclusive, isAllDay: true
+    }));
+    expect(create).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.querySelector('app-calendar-event-editor')).toBeNull();
+    expect(fixture.nativeElement.textContent).toContain('Event updated.');
+    expect(fixture.nativeElement.querySelector('.selected-day-events').textContent).toContain(saved.title);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it('edits from the agenda and prevents double submission while moving an event to another month', () => {
+    render();
+    click('.agenda-view');
+    click('.month-agenda .edit-event');
+    setInput('#event-start-date', '2028-02-28');
+    setInput('#event-end-date', '2028-02-29');
+    const pending = new Subject<CalendarEvent>();
+    edit.mockReturnValue(pending);
+    submitEvent();
+    submitEvent();
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(edit).toHaveBeenCalledWith(household.id, 'event-1', expect.objectContaining({
+      expectedRevision: 1, startDate: '2028-02-28', endDateExclusive: '2028-03-01'
+    }));
+    expect(fixture.nativeElement.querySelector('.editor-cancel').disabled).toBe(true);
+    expect(fixture.nativeElement.querySelector('.calendar-refresh').disabled).toBe(true);
+    const saved = currentEvent({ revision: 2, startDate: '2028-02-28', endDateExclusive: '2028-03-01' });
+    list.mockReturnValue(of([saved]));
+    pending.next(saved);
+    pending.complete();
+    fixture.detectChanges();
+    expect(list).toHaveBeenLastCalledWith(household.id, expect.objectContaining({
+      startDate: '2028-02-01', endDateExclusive: '2028-03-01'
+    }));
+    expect(fixture.nativeElement.querySelector('.month-agenda')).not.toBeNull();
+    expect(fixture.nativeElement.textContent).toContain('Event updated.');
+  });
+
+  it('requires reviewing a newer snapshot before retrying an edit after a revision conflict', () => {
+    render();
+    click('.edit-event');
+    setInput('#event-title', 'Stale local draft');
+    edit.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 409 })));
+    submitEvent();
+    expect(fixture.nativeElement.textContent).toContain('This event changed');
+    expect(fixture.nativeElement.querySelector('.event-save').disabled).toBe(true);
+    submitEvent();
+    expect(edit).toHaveBeenCalledTimes(1);
+    const newer = currentEvent({ revision: 2, title: 'Another member updated this' });
+    list.mockReturnValue(of([newer]));
+    click('.editor-cancel');
+    expect(fixture.nativeElement.querySelector('app-calendar-event-editor')).toBeNull();
+    expect(list).toHaveBeenCalledTimes(2);
+    click('.edit-event');
+    expect(fixture.nativeElement.querySelector('#event-title').value).toBe(newer.title);
+    edit.mockReturnValue(of({ ...newer, revision: 3, title: 'Revised after review' }));
+    setInput('#event-title', 'Revised after review');
+    submitEvent();
+    expect(edit).toHaveBeenLastCalledWith(household.id, newer.id, expect.objectContaining({
+      expectedRevision: 2, title: 'Revised after review'
+    }));
+  });
+
+  it('preserves the edit draft on validation and rate limit failures', () => {
+    render();
+    click('.edit-event');
+    setInput('#event-title', 'Keep this edit');
+    edit.mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 400 })))
+      .mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 429 })));
+    submitEvent();
+    expect(fixture.nativeElement.textContent).toContain('event details were rejected');
+    expect(fixture.nativeElement.querySelector('#event-title').value).toBe('Keep this edit');
+    expect(fixture.nativeElement.querySelector('.event-save').disabled).toBe(false);
+    submitEvent();
+    expect(fixture.nativeElement.textContent).toContain('Too many requests');
+    expect(fixture.nativeElement.querySelector('#event-title').value).toBe('Keep this edit');
+    expect(fixture.nativeElement.querySelector('.event-save').disabled).toBe(false);
+  });
+
+  it('clears private event and editor content when the edit target is no longer accessible', () => {
+    render();
+    click('.edit-event');
+    setInput('#event-title', 'Private edited title');
+    edit.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 404 })));
+    submitEvent();
+    expect(fixture.nativeElement.querySelector('app-calendar-event-editor')).toBeNull();
+    expect(fixture.nativeElement.textContent).not.toContain('Private edited title');
+    expect(fixture.nativeElement.textContent).not.toContain('Fictional shared event');
+    expect(fixture.nativeElement.textContent).toContain('no longer available');
+    expect(create).not.toHaveBeenCalled();
+    // A deleted event is not necessarily a revoked household. Refresh
+    // rechecks membership before loading any calendar content.
+    expect(clearSelection).not.toHaveBeenCalled();
+    list.mockReturnValue(of([]));
+    click('.calendar-refresh');
+    expect(getHouseholds).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenLastCalledWith(household.id, expect.any(Object));
+    expect(fixture.nativeElement.textContent).toContain('No events on this day');
+  });
+
+  it('blocks retries when an edit response has the wrong identity or unchanged revision', () => {
+    render();
+    click('.edit-event');
+    edit.mockReturnValue(of(currentEvent({ id: 'wrong-event', revision: 2 })));
+    submitEvent();
+    expect(fixture.nativeElement.textContent).toContain('save could not be confirmed');
+    expect(fixture.nativeElement.querySelector('.event-save').disabled).toBe(true);
+    expect(list).toHaveBeenCalledTimes(1);
+    submitEvent();
+    expect(edit).toHaveBeenCalledTimes(1);
+    click('.editor-cancel');
+    click('.edit-event');
+    edit.mockReturnValue(of(currentEvent({ revision: 1 })));
+    submitEvent();
+    expect(fixture.nativeElement.querySelector('.event-save').disabled).toBe(true);
+    expect(edit).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels an edit without creating or changing any event', () => {
+    render();
+    click('.edit-event');
+    setInput('#event-title', 'Canceled edit');
+    click('.editor-cancel');
+    expect(edit).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.textContent).toContain('Fictional shared event');
+    expect(fixture.nativeElement.querySelector('app-calendar-event-editor')).toBeNull();
+  });
+
+
+  it('clears the edit and redirects to login if the session expires during save', () => {
+    render();
+    click('.edit-event');
+    setInput('#event-title', 'Private edit');
+    edit.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 401 })));
+    submitEvent();
+    expect(navigateByUrl).toHaveBeenCalledWith('/login');
+    expect(fixture.nativeElement.querySelector('app-calendar-event-editor')).toBeNull();
+    expect(fixture.nativeElement.textContent).not.toContain('Fictional shared event');
+    expect(fixture.nativeElement.textContent).not.toContain('Private edit');
+  });
+
+  it('clears the calendar and selection when an edit receives a forbidden response', () => {
+    render();
+    click('.edit-event');
+    edit.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 403 })));
+    submitEvent();
+    expect(fixture.nativeElement.querySelector('app-calendar-event-editor')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.month-grid')).toBeNull();
+    expect(clearSelection).toHaveBeenCalledWith(userId);
   });
 
 });

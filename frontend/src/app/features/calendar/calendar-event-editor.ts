@@ -1,7 +1,7 @@
-import { Component, OnInit, input, output, signal } from '@angular/core';
+import { Component, ElementRef, OnInit, afterNextRender, input, output, signal, viewChild } from '@angular/core';
 import { FormControl, FormGroup, ReactiveFormsModule } from '@angular/forms';
-import type { CalendarEventRequest } from '../../core/services/calendar.service';
-import { newEventDraft, prepareCalendarEvent } from './calendar-event-draft';
+import type { CalendarEvent, CalendarEventRequest } from '../../core/services/calendar.service';
+import { draftFromEvent, newEventDraft, prepareCalendarEvent } from './calendar-event-draft';
 
 @Component({
   selector: 'app-calendar-event-editor',
@@ -12,13 +12,15 @@ import { newEventDraft, prepareCalendarEvent } from './calendar-event-draft';
 export class CalendarEventEditor implements OnInit {
   readonly day = input.required<string>();
   readonly zone = input.required<string>();
+  readonly event = input<CalendarEvent | null>(null);
   readonly saving = input(false);
-  readonly uncertain = input(false);
+  readonly reviewRequired = input(false);
   readonly serverError = input('');
   readonly save = output<CalendarEventRequest>();
   readonly cancel = output<void>();
 
   protected readonly validationError = signal('');
+  private readonly titleField = viewChild<ElementRef<HTMLInputElement>>('titleField');
   protected readonly form = new FormGroup({
     title: new FormControl('', { nonNullable: true }),
     location: new FormControl('', { nonNullable: true }),
@@ -30,13 +32,22 @@ export class CalendarEventEditor implements OnInit {
     endTime: new FormControl('', { nonNullable: true })
   });
 
+  constructor() {
+    // The event list can be below the fold on phones; bring the editor
+    // into view and move keyboard focus to its first field.
+    afterNextRender(() => this.titleField()?.nativeElement.focus());
+  }
+
   ngOnInit(): void {
-    this.form.setValue(newEventDraft(this.day()));
+    const event = this.event();
+    const draft = event ? draftFromEvent(event) : newEventDraft(this.day());
+    if (draft) this.form.setValue(draft);
+    else this.validationError.set('This event cannot be edited. Refresh the calendar.');
   }
 
   protected submit(): void {
-    if (this.saving() || this.uncertain()) return;
-    const result = prepareCalendarEvent(this.form.getRawValue(), this.zone());
+    if (this.saving() || this.reviewRequired()) return;
+    const result = prepareCalendarEvent(this.form.getRawValue(), this.zone(), this.event());
     this.validationError.set(result.error ?? '');
     if (result.request) this.save.emit(result.request);
   }

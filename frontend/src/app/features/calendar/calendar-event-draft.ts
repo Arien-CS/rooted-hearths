@@ -1,4 +1,4 @@
-import type { CalendarEventRequest } from '../../core/services/calendar.service';
+import type { CalendarEvent, CalendarEventRequest } from '../../core/services/calendar.service';
 
 export interface CalendarEventDraft {
   title: string;
@@ -70,7 +70,40 @@ export function newEventDraft(day: string): CalendarEventDraft {
   };
 }
 
-export function prepareCalendarEvent(draft: CalendarEventDraft, zone: string): DraftResult {
+/** Convert the server snapshot to the editable device-local form.
+ * Keep the snapshot itself for revision and exact timestamp preservation. */
+export function draftFromEvent(event: CalendarEvent): CalendarEventDraft | null {
+  if (!Number.isSafeInteger(event.revision) || event.revision < 1 || event.deletedAtUtc !== null) {
+    return null;
+  }
+  const common = {
+    title: event.title, description: event.description ?? '', location: event.location ?? '',
+    isAllDay: event.isAllDay
+  };
+  if (event.isAllDay) {
+    const first = civilDate(event.startDate ?? '');
+    const exclusive = civilDate(event.endDateExclusive ?? '');
+    if (!first || !exclusive || exclusive <= first) return null;
+    exclusive.setUTCDate(exclusive.getUTCDate() - 1);
+    return { ...newEventDraft(event.startDate!), ...common,
+      endDate: exclusive.toISOString().slice(0, 10) };
+  }
+
+  const start = new Date(event.startsAtUtc ?? '');
+  const end = new Date(event.endsAtUtc ?? '');
+  if (!event.timeZoneId || !Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime())
+      || end < start) return null;
+  const startWall = wallTime(start);
+  const endWall = wallTime(end);
+  const startDate = startWall.slice(0, 10);
+  const endDate = endWall.slice(0, 10);
+  if (!civilDate(startDate) || !civilDate(endDate)) return null;
+  return { ...common, startDate, endDate, startTime: startWall.slice(11), endTime: endWall.slice(11) };
+}
+
+export function prepareCalendarEvent(
+  draft: CalendarEventDraft, zone: string, original: CalendarEvent | null = null
+): DraftResult {
   const fail = (error: string): DraftResult => ({ request: null, error });
   const title = draft.title.trim();
   const description = draft.description.trim();
@@ -83,6 +116,9 @@ export function prepareCalendarEvent(draft: CalendarEventDraft, zone: string): D
     return fail('Event text contains an invalid character.');
   }
 
+  const initial = original ? draftFromEvent(original) : null;
+  if (original && !initial) return fail('This event cannot be edited. Refresh the calendar.');
+
   const first = civilDate(draft.startDate);
   const last = civilDate(draft.endDate);
   if (!first || !last || last < first) {
@@ -91,7 +127,7 @@ export function prepareCalendarEvent(draft: CalendarEventDraft, zone: string): D
 
   const common = {
     title, description: description || null, location: location || null,
-    isAllDay: draft.isAllDay, expectedRevision: null
+    isAllDay: draft.isAllDay, expectedRevision: original?.revision ?? null
   };
 
   if (draft.isAllDay) {
@@ -106,14 +142,30 @@ export function prepareCalendarEvent(draft: CalendarEventDraft, zone: string): D
 
   const currentZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   if (zone !== currentZone) return fail('Your device time zone changed. Close and reopen the editor.');
-  const start = resolveCalendarTime(draft.startDate, draft.startTime);
-  const end = resolveCalendarTime(draft.endDate, draft.endTime);
+  // Preserve exact server instants, including seconds, microseconds and
+  // already-resolved repeated DST times, for unchanged endpoints.
+  const sameStart = initial !== null && !initial.isAllDay
+    && initial.startDate === draft.startDate && initial.startTime === draft.startTime;
+  const sameEnd = initial !== null && !initial.isAllDay
+    && initial.endDate === draft.endDate && initial.endTime === draft.endTime;
+  if (original && sameStart && sameEnd) {
+    return {
+      request: { ...common, startsAtUtc: original.startsAtUtc, endsAtUtc: original.endsAtUtc,
+        timeZoneId: original.timeZoneId, startDate: null, endDateExclusive: null },
+      error: null
+    };
+  }
+  const start = sameStart && original
+    ? new Date(original.startsAtUtc!) : resolveCalendarTime(draft.startDate, draft.startTime);
+  const end = sameEnd && original
+    ? new Date(original.endsAtUtc!) : resolveCalendarTime(draft.endDate, draft.endTime);
   if (!start || !end) {
     return fail('Choose valid start and end times. Times skipped or repeated during a clock change are not supported yet.');
   }
   if (end <= start) return fail('The end time must be after the start time.');
   return {
-    request: { ...common, startsAtUtc: start.toISOString(), endsAtUtc: end.toISOString(),
+    request: { ...common, startsAtUtc: sameStart && original ? original.startsAtUtc : start.toISOString(),
+      endsAtUtc: sameEnd && original ? original.endsAtUtc : end.toISOString(),
       timeZoneId: currentZone, startDate: null, endDateExclusive: null },
     error: null
   };

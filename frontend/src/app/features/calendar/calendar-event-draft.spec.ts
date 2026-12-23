@@ -1,5 +1,6 @@
+import type { CalendarEvent } from '../../core/services/calendar.service';
 import {
-  newEventDraft, prepareCalendarEvent, resolveCalendarTime
+  draftFromEvent, newEventDraft, prepareCalendarEvent, resolveCalendarTime
 } from './calendar-event-draft';
 
 describe('calendar event draft', () => {
@@ -57,4 +58,72 @@ describe('calendar event draft', () => {
     }, zone);
     expect(result.request?.endsAtUtc).toBe(new Date(2027, 2, 15, 1).toISOString());
   });
+
+  function savedEvent(overrides: Partial<CalendarEvent> = {}): CalendarEvent {
+    return {
+      id: 'event-1', householdId: 'household-1', title: 'Original event',
+      description: null, location: null, isAllDay: false,
+      startsAtUtc: '2027-04-15T14:15:37.123456Z',
+      endsAtUtc: '2027-04-15T15:30:18.654321Z', timeZoneId: 'America/Denver',
+      startDate: null, endDateExclusive: null,
+      createdByUserId: 'example-user', createdAtUtc: '2027-01-01T00:00:00Z',
+      updatedAtUtc: '2027-01-01T00:00:00Z', revision: 4, deletedAtUtc: null,
+      ...overrides
+    };
+  }
+
+  it('prefills an existing timed event in the device zone and preserves its exact times on a text edit', () => {
+    const event = savedEvent();
+    const initial = draftFromEvent(event)!;
+    const local = new Date(event.startsAtUtc!);
+    expect(initial.startTime).toBe(
+      String(local.getHours()).padStart(2, '0') + ':' + String(local.getMinutes()).padStart(2, '0'));
+    const result = prepareCalendarEvent({ ...initial, title: 'Renamed' }, zone, event);
+    expect(result.request).toEqual({
+      title: 'Renamed', description: null, location: null, isAllDay: false,
+      startsAtUtc: event.startsAtUtc, endsAtUtc: event.endsAtUtc,
+      timeZoneId: event.timeZoneId, startDate: null, endDateExclusive: null, expectedRevision: 4
+    });
+  });
+
+  it('preserves the unchanged endpoint when rescheduling and records the current zone', () => {
+    const event = savedEvent();
+    const initial = draftFromEvent(event)!;
+    const result = prepareCalendarEvent({
+      ...initial, endDate: '2027-04-17', endTime: '12:00'
+    }, zone, event);
+    expect(result.request?.startsAtUtc).toBe(event.startsAtUtc);
+    expect(result.request?.endsAtUtc).toBe(new Date('2027-04-17T12:00').toISOString());
+    expect(result.request?.timeZoneId).toBe(zone);
+    expect(result.request?.expectedRevision).toBe(4);
+  });
+
+  it('prefills an all-day event with the inclusive last date and preserves its range', () => {
+    const event = savedEvent({
+      isAllDay: true, startsAtUtc: null, endsAtUtc: null, timeZoneId: null,
+      startDate: '2028-02-28', endDateExclusive: '2028-03-01'
+    });
+    const initial = draftFromEvent(event)!;
+    expect(initial.endDate).toBe('2028-02-29');
+    expect(prepareCalendarEvent({ ...initial, title: 'Edited' }, zone, event).request)
+      .toMatchObject({ startDate: event.startDate, endDateExclusive: event.endDateExclusive,
+        expectedRevision: 4, startsAtUtc: null, endsAtUtc: null, timeZoneId: null });
+  });
+
+  it('can change event kind while retaining its revision', () => {
+    const event = savedEvent();
+    const initial = draftFromEvent(event)!;
+    const result = prepareCalendarEvent({ ...initial, isAllDay: true }, zone, event);
+    expect(result.request).toMatchObject({
+      isAllDay: true, expectedRevision: 4, startsAtUtc: null, endsAtUtc: null, timeZoneId: null
+    });
+  });
+
+  it('refuses to edit an unsafe revision, deleted event or invalid date range', () => {
+    expect(draftFromEvent(savedEvent({ revision: Number.MAX_SAFE_INTEGER + 1 }))).toBeNull();
+    expect(draftFromEvent(savedEvent({ deletedAtUtc: '2027-01-01T00:00:00Z' }))).toBeNull();
+    expect(draftFromEvent(savedEvent({ endsAtUtc: 'invalid' }))).toBeNull();
+    expect(prepareCalendarEvent(draft(), zone, savedEvent({ revision: 0 })).request).toBeNull();
+  });
+
 });

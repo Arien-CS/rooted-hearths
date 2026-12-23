@@ -5,7 +5,7 @@
 The initial calendar is household-shared, with a separate event ID for each
 record. Personal visibility, recurrence, source metadata, colors and external
 calendar subscriptions will be implemented explicitly in later increments.
-The calendar API and monthly/agenda views are implemented, with event creation in the current increment. Editing and recovery controls follow.
+The calendar API, monthly/agenda views and event creation are implemented. Event editing is the current increment; recovery controls follow.
 
 - A timed event stores UTC start/end instants and its original IANA time-zone
   identifier. The API rejects unknown zones and normalizes incoming instants
@@ -131,6 +131,30 @@ Known validation/rate-limit failures preserve the draft. An ambiguous
 network/server failure disables submission until the user closes the form
 and reviews the refreshed month; no automatic POST retry occurs. This
 reduces accidental duplicates, but is not server-side idempotency.
-Authorization failure clears the editor and calendar data. Event edits,
-deletion/restoration UI, real-time synchronization and recurrence remain
+Authorization failure clears the editor and calendar data.
+
+## Event editing
+
+The Edit button in the selected-day list or agenda opens the same editor with
+the event's current snapshot, including its revision. A title, location or
+description change preserves the original time zone and exact UTC timestamps,
+including seconds and fractional seconds not displayed by the minute-resolution
+inputs. Changing a timed endpoint resolves the new device-local time and
+records the device zone; an unchanged endpoint retains its exact instant.
+New ambiguous or nonexistent wall times are still rejected. All-day dates
+remain date-only, and converting between timed and all-day shapes clears the
+inapplicable fields.
+
+The existing authenticated, CSRF-protected PUT carries the snapshot revision;
+the server, not the UI, decides whether the member can update it. A 409
+conflict blocks further saves until the user reviews a refreshed calendar
+and explicitly reopens the event. Network uncertainty uses the same review
+flow; no automatic retries occur. A denied or missing target clears private
+content and requires access revalidation. For an ambiguous edit 404, keep
+the remembered preference until membership is rechecked, so a deleted event
+does not itself cause a household switch. Successful updates reload the
+server-authorized month and select the start day without duplicating the
+event. The active month/agenda view is preserved on edit.
+
+Deletion/restoration UI, real-time synchronization and recurrence remain
 separate increments.

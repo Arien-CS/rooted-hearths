@@ -213,6 +213,12 @@
   overflow-wrap: anywhere;
 }
 
+.edit-event {
+  justify-self: start;
+  min-width: 72px;
+  margin-top: 5px;
+}
+
 .all-day-event {
   border-left-style: double;
 }
