@@ -185,6 +185,144 @@ namespace RootedHearths.Api.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("RootedHearths.Api.Households.HouseholdInvitation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset?>("AcceptedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("accepted_at_utc");
+
+                    b.Property<Guid?>("AcceptedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("accepted_by_user_id");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<Guid>("CreatedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by_user_id");
+
+                    b.Property<DateTimeOffset>("ExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at_utc");
+
+                    b.Property<Guid>("HouseholdId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("household_id");
+
+                    b.Property<string>("NormalizedEmail")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("normalized_email");
+
+                    b.Property<string>("PhoneNumber")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("phone_number");
+
+                    b.Property<Guid?>("ReinstatementRemovalEventId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reinstatement_removal_event_id");
+
+                    b.Property<DateTimeOffset?>("RevokedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("revoked_at_utc");
+
+                    b.Property<Guid?>("RevokedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("revoked_by_user_id");
+
+                    b.Property<string>("TokenHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("token_hash");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AcceptedByUserId");
+
+                    b.HasIndex("CreatedByUserId");
+
+                    b.HasIndex("HouseholdId");
+
+                    b.HasIndex("ReinstatementRemovalEventId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_household_invitation_accepted_reinstatement")
+                        .HasFilter("reinstatement_removal_event_id IS NOT NULL AND accepted_at_utc IS NOT NULL");
+
+                    b.HasIndex("RevokedByUserId");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique();
+
+                    b.ToTable("household_invitations", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_invitation_acceptance_time", "accepted_at_utc IS NULL\r\nOR (accepted_at_utc >= created_at_utc AND accepted_at_utc < expires_at_utc)");
+
+                            t.HasCheckConstraint("ck_invitation_accepted_fields", "(accepted_at_utc IS NULL AND accepted_by_user_id IS NULL)\r\nOR (accepted_at_utc IS NOT NULL AND accepted_by_user_id IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_invitation_contact", "(normalized_email IS NOT NULL OR phone_number IS NOT NULL)\r\nAND (normalized_email IS NULL OR normalized_email ~ '[^[:space:]]')");
+
+                            t.HasCheckConstraint("ck_invitation_exclusive_state", "accepted_at_utc IS NULL OR revoked_at_utc IS NULL");
+
+                            t.HasCheckConstraint("ck_invitation_expiry_window", "expires_at_utc >= created_at_utc + INTERVAL '1 hour'\r\nAND expires_at_utc <= created_at_utc + INTERVAL '168 hours'");
+
+                            t.HasCheckConstraint("ck_invitation_phone", "phone_number IS NULL OR phone_number ~ '^[+][1-9][0-9]{1,14}$'");
+
+                            t.HasCheckConstraint("ck_invitation_revocation_time", "revoked_at_utc IS NULL OR revoked_at_utc >= created_at_utc");
+
+                            t.HasCheckConstraint("ck_invitation_revoked_fields", "(revoked_at_utc IS NULL AND revoked_by_user_id IS NULL)\r\nOR (revoked_at_utc IS NOT NULL AND revoked_by_user_id IS NOT NULL)");
+
+                            t.HasCheckConstraint("ck_invitation_token_hash", "token_hash ~ '^[0-9A-F]{64}$'");
+                        });
+                });
+
+            modelBuilder.Entity("RootedHearths.Api.Households.HouseholdMemberRemovalEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("ActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("actor_user_id");
+
+                    b.Property<Guid>("HouseholdId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("household_id");
+
+                    b.Property<DateTimeOffset>("OccurredAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("occurred_at_utc");
+
+                    b.Property<string>("PreviousRole")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("previous_role");
+
+                    b.Property<Guid>("TargetUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("target_user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("HouseholdId", "OccurredAtUtc");
+
+                    b.ToTable("household_member_removal_events", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_member_removal_role", "previous_role IN ('Member', 'Administrator')\r\nOR (previous_role = 'Owner' AND actor_user_id = target_user_id)");
+                        });
+                });
+
             modelBuilder.Entity("RootedHearths.Api.Households.HouseholdMembership", b =>
                 {
                     b.Property<Guid>("HouseholdId")
@@ -251,6 +389,11 @@ namespace RootedHearths.Api.Data.Migrations
                     b.Property<bool>("EmailConfirmed")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("IsRegistrationPending")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<bool>("LockoutEnabled")
                         .HasColumnType("boolean");
 
@@ -293,7 +436,242 @@ namespace RootedHearths.Api.Data.Migrations
                         .IsUnique()
                         .HasDatabaseName("UserNameIndex");
 
-                    b.ToTable("AspNetUsers", (string)null);
+                    b.HasIndex(new[] { "NormalizedEmail" }, "VerifiedEmailIndex")
+                        .IsUnique()
+                        .HasDatabaseName("UX_AspNetUsers_VerifiedEmail")
+                        .HasFilter("\"EmailConfirmed\" = TRUE");
+
+                    b.HasIndex(new[] { "PhoneNumber" }, "VerifiedPhoneIndex")
+                        .IsUnique()
+                        .HasDatabaseName("UX_AspNetUsers_VerifiedPhone")
+                        .HasFilter("\"PhoneNumberConfirmed\" = TRUE");
+
+                    b.ToTable("AspNetUsers", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_user_pending_registration", "NOT \"IsRegistrationPending\" OR\r\n(\"PasswordHash\" IS NULL\r\nAND \"Email\" IS NOT NULL AND \"Email\" ~ '[^[:space:]]'\r\nAND \"NormalizedEmail\" IS NOT NULL AND \"NormalizedEmail\" ~ '[^[:space:]]'\r\nAND \"PhoneNumber\" IS NOT NULL\r\nAND \"PhoneNumber\" ~ '^[+][1-9][0-9]{1,14}$')");
+
+                            t.HasCheckConstraint("ck_user_verified_email", "NOT \"EmailConfirmed\" OR\r\n(\"Email\" IS NOT NULL AND \"Email\" ~ '[^[:space:]]'\r\nAND \"NormalizedEmail\" IS NOT NULL\r\nAND \"NormalizedEmail\" ~ '[^[:space:]]')");
+
+                            t.HasCheckConstraint("ck_user_verified_phone", "NOT \"PhoneNumberConfirmed\" OR\r\n(\"PhoneNumber\" IS NOT NULL\r\nAND \"PhoneNumber\" ~ '^[+][1-9][0-9]{1,14}$')");
+                        });
+                });
+
+            modelBuilder.Entity("RootedHearths.Api.Identity.ContactVerificationAuditEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)")
+                        .HasColumnName("action");
+
+                    b.Property<Guid>("ChallengeId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("challenge_id");
+
+                    b.Property<string>("Channel")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("channel");
+
+                    b.Property<DateTimeOffset>("OccurredAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("occurred_at_utc");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OccurredAtUtc");
+
+                    b.HasIndex("UserId", "OccurredAtUtc");
+
+                    b.ToTable("contact_verification_audit_events", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_contact_audit_action", "action IN ('ChallengeIssued', 'FailedConfirmation', 'ContactConfirmed')");
+
+                            t.HasCheckConstraint("ck_contact_audit_channel", "channel IN ('Email', 'Phone')");
+                        });
+                });
+
+            modelBuilder.Entity("RootedHearths.Api.Identity.ContactVerificationChallenge", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Channel")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("channel");
+
+                    b.Property<DateTimeOffset?>("ConsumedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("consumed_at_utc");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<string>("Destination")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("destination");
+
+                    b.Property<DateTimeOffset>("ExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at_utc");
+
+                    b.Property<int>("FailedAttempts")
+                        .HasColumnType("integer")
+                        .HasColumnName("failed_attempts");
+
+                    b.Property<DateTimeOffset?>("RevokedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("revoked_at_utc");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "Channel")
+                        .IsUnique();
+
+                    b.ToTable("contact_verification_challenges", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_contact_challenge_attempts", "failed_attempts BETWEEN 0 AND 5");
+
+                            t.HasCheckConstraint("ck_contact_challenge_channel", "channel IN ('Email', 'Phone')");
+
+                            t.HasCheckConstraint("ck_contact_challenge_consumption", "consumed_at_utc IS NULL OR\r\n(consumed_at_utc >= created_at_utc\r\nAND consumed_at_utc < expires_at_utc\r\nAND failed_attempts < 5)");
+
+                            t.HasCheckConstraint("ck_contact_challenge_destination", "(channel = 'Email' AND destination ~ '[^[:space:]]')\r\nOR (channel = 'Phone' AND destination ~ '^[+][1-9][0-9]{1,14}$')");
+
+                            t.HasCheckConstraint("ck_contact_challenge_exclusive_state", "consumed_at_utc IS NULL OR revoked_at_utc IS NULL");
+
+                            t.HasCheckConstraint("ck_contact_challenge_expiry", "(channel = 'Email' AND expires_at_utc = created_at_utc + INTERVAL '30 minutes')\r\nOR (channel = 'Phone' AND expires_at_utc = created_at_utc + INTERVAL '5 minutes')");
+
+                            t.HasCheckConstraint("ck_contact_challenge_revocation", "revoked_at_utc IS NULL OR revoked_at_utc >= created_at_utc");
+                        });
+                });
+
+            modelBuilder.Entity("RootedHearths.Api.Identity.ContactVerificationRateLimit", b =>
+                {
+                    b.Property<string>("Scope")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("scope");
+
+                    b.Property<string>("ScopeKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("scope_key");
+
+                    b.Property<string>("Channel")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("channel");
+
+                    b.Property<int>("FailedCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("failed_count");
+
+                    b.Property<int>("IssuedCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("issued_count");
+
+                    b.Property<DateTimeOffset>("WindowStartUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("window_start_utc");
+
+                    b.HasKey("Scope", "ScopeKey", "Channel");
+
+                    b.HasIndex("WindowStartUtc");
+
+                    b.ToTable("contact_verification_rate_limits", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_contact_rate_channel", "channel IN ('Email', 'Phone')");
+
+                            t.HasCheckConstraint("ck_contact_rate_counts", "issued_count BETWEEN 0 AND 5 AND failed_count BETWEEN 0 AND 10");
+
+                            t.HasCheckConstraint("ck_contact_rate_scope", "(scope = 'Account' AND scope_key ~ '^[0-9a-f]{32}$')\r\nOR (scope = 'Destination' AND scope_key ~ '^[0-9A-F]{64}$')");
+                        });
+                });
+
+            modelBuilder.Entity("RootedHearths.Api.Identity.PendingRegistration", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset?>("CancelledAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("cancelled_at_utc");
+
+                    b.Property<DateTimeOffset?>("CompletedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("completed_at_utc");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<DateTimeOffset>("ExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at_utc");
+
+                    b.Property<Guid>("InvitationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("invitation_id");
+
+                    b.Property<string>("SessionTokenHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("session_token_hash");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ExpiresAtUtc");
+
+                    b.HasIndex("InvitationId")
+                        .IsUnique();
+
+                    b.HasIndex("SessionTokenHash")
+                        .IsUnique()
+                        .HasFilter("session_token_hash IS NOT NULL");
+
+                    b.HasIndex("UserId")
+                        .IsUnique();
+
+                    b.ToTable("pending_registrations", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_registration_cancellation_time", "cancelled_at_utc IS NULL OR cancelled_at_utc >= created_at_utc");
+
+                            t.HasCheckConstraint("ck_registration_completion_time", "completed_at_utc IS NULL OR\r\n(completed_at_utc >= created_at_utc AND completed_at_utc < expires_at_utc)");
+
+                            t.HasCheckConstraint("ck_registration_exclusive_state", "completed_at_utc IS NULL OR cancelled_at_utc IS NULL");
+
+                            t.HasCheckConstraint("ck_registration_expiry", "expires_at_utc = created_at_utc + INTERVAL '24 hours'");
+
+                            t.HasCheckConstraint("ck_registration_session_hash", "(completed_at_utc IS NULL AND cancelled_at_utc IS NULL\r\n AND session_token_hash IS NOT NULL AND session_token_hash ~ '^[0-9A-F]{64}$')\r\nOR ((completed_at_utc IS NOT NULL OR cancelled_at_utc IS NOT NULL)\r\n    AND session_token_hash IS NULL)");
+                        });
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRoleClaim<System.Guid>", b =>
@@ -347,6 +725,47 @@ namespace RootedHearths.Api.Data.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("RootedHearths.Api.Households.HouseholdInvitation", b =>
+                {
+                    b.HasOne("RootedHearths.Api.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("AcceptedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("RootedHearths.Api.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RootedHearths.Api.Households.Household", "Household")
+                        .WithMany()
+                        .HasForeignKey("HouseholdId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RootedHearths.Api.Households.HouseholdMemberRemovalEvent", null)
+                        .WithMany()
+                        .HasForeignKey("ReinstatementRemovalEventId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("RootedHearths.Api.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("RevokedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Household");
+                });
+
+            modelBuilder.Entity("RootedHearths.Api.Households.HouseholdMemberRemovalEvent", b =>
+                {
+                    b.HasOne("RootedHearths.Api.Households.Household", null)
+                        .WithMany()
+                        .HasForeignKey("HouseholdId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("RootedHearths.Api.Households.HouseholdMembership", b =>
                 {
                     b.HasOne("RootedHearths.Api.Households.Household", "Household")
@@ -364,6 +783,39 @@ namespace RootedHearths.Api.Data.Migrations
                     b.Navigation("Household");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("RootedHearths.Api.Identity.ContactVerificationAuditEvent", b =>
+                {
+                    b.HasOne("RootedHearths.Api.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("RootedHearths.Api.Identity.ContactVerificationChallenge", b =>
+                {
+                    b.HasOne("RootedHearths.Api.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("RootedHearths.Api.Identity.PendingRegistration", b =>
+                {
+                    b.HasOne("RootedHearths.Api.Households.HouseholdInvitation", null)
+                        .WithMany()
+                        .HasForeignKey("InvitationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RootedHearths.Api.Identity.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("RootedHearths.Api.Households.Household", b =>

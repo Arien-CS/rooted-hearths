@@ -78,7 +78,7 @@ export class Dashboard {
         const household = preferred ?? households[0];
 
         if (household) {
-          this.selectHousehold(household.id);
+          this.rememberActiveHousehold(household.id);
         } else if (this.userId) {
           this.selection.clearSelection(this.userId);
         }
@@ -89,7 +89,7 @@ export class Dashboard {
     });
   }
 
-  protected selectHousehold(id: string): void {
+  private rememberActiveHousehold(id: string): void {
     if (!this.userId || !this.households().some(item => item.id === id)) {
       return;
     }

@@ -1,5 +1,6 @@
 import {
   Component,
+  DestroyRef,
   computed,
   inject,
   signal
@@ -14,10 +15,13 @@ import {
 import { DatePipe } from '@angular/common';
 import { Router } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
-import { finalize, switchMap } from 'rxjs';
+import { catchError, finalize, of, switchMap, tap, throwError } from 'rxjs';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { AuthService } from '../../core/services/auth.service';
 import { HouseholdSelectionService } from '../../core/services/household-selection.service';
+import { HouseholdMembers } from './household-members';
+import { HouseholdInvitations } from './household-invitations';
 
 import {
   HouseholdService,
@@ -27,7 +31,7 @@ import {
 
 @Component({
   selector: 'app-household-management',
-  imports: [ReactiveFormsModule, DatePipe],
+  imports: [ReactiveFormsModule, DatePipe, HouseholdInvitations, HouseholdMembers],
   templateUrl: './household-management.html',
   styleUrl: './household-management.scss'
 })
@@ -36,6 +40,7 @@ export class HouseholdManagement {
   private readonly householdService = inject(HouseholdService);
   private readonly router = inject(Router);
   private readonly selection = inject(HouseholdSelectionService);
+  private readonly destroyRef = inject(DestroyRef);
   private userId: string | null = null;
 
   // Household state
@@ -62,6 +67,11 @@ export class HouseholdManagement {
     this.selectedHousehold()?.role === 'Owner'
   );
 
+  protected readonly membersBusy = signal(false);
+  protected readonly membersOpen = signal(false);
+  protected readonly invitationsOpen = signal(false);
+  protected readonly invitationsBusy = signal(false);
+
   protected readonly recentlyDeletedOpen = signal(false);
   protected readonly deletedHouseholds =
     signal<DeletedHouseholdSummary[]>([]);
@@ -70,6 +80,10 @@ export class HouseholdManagement {
   protected readonly confirmingDelete = signal(false);
   protected readonly deleting = signal(false);
   protected readonly restoringId = signal<string | null>(null);
+  protected readonly confirmingLeave = signal(false);
+  protected readonly leaving = signal(false);
+  protected readonly departureRefreshRequired = signal(false);
+  protected readonly departureNotice = signal('');
 
   // Loading and error states
   protected readonly loading = signal(false);
@@ -81,7 +95,7 @@ export class HouseholdManagement {
   protected readonly busy = computed(() =>
     this.loading() || this.loadingDeleted() || this.creating()
     || this.renaming() || this.deleting() || this.restoringId() !== null
-    || this.signingOut()
+    || this.signingOut() || this.invitationsBusy() || this.membersBusy() || this.leaving()
   );
 
   protected readonly confirmationName = new FormControl('', {
@@ -127,6 +141,9 @@ export class HouseholdManagement {
     this.auth.getSession().pipe(
       switchMap(session => {
         if (this.userId !== session.userId) {
+          this.closeInvitations();
+          this.membersOpen.set(false);
+          this.membersBusy.set(false);
           this.selectedId.set(null);
         }
         this.userId = session.userId;
@@ -136,6 +153,7 @@ export class HouseholdManagement {
       finalize(() => this.loading.set(false))
     ).subscribe({
       next: households => {
+        this.departureRefreshRequired.set(false);
         this.households.set(households);
 
         // A remembered ID is only a hint: the API list is authoritative.
@@ -163,7 +181,7 @@ export class HouseholdManagement {
   protected createHousehold(): void {
     const name = this.name.value.trim();
 
-    if (!name || this.name.invalid || this.busy()) {
+    if (!name || this.name.invalid || this.busy() || this.departureRefreshRequired()) {
       this.name.markAsTouched();
       return;
     }
@@ -238,8 +256,14 @@ export class HouseholdManagement {
       return;
     }
 
+    if (this.selectedId() !== household.id) {
+      this.closeInvitations();
+      this.membersOpen.set(false);
+      this.membersBusy.set(false);
+    }
     this.selectedId.set(household.id);
     this.cancelDelete();
+    this.cancelLeave();
     this.renameName.reset(household.name);
 
     if (this.userId) {
@@ -248,13 +272,38 @@ export class HouseholdManagement {
   }
 
   private clearSelection(): void {
+    this.closeInvitations();
+    this.membersOpen.set(false);
+    this.membersBusy.set(false);
     this.selectedId.set(null);
     this.renameName.reset();
     this.cancelDelete();
+    this.cancelLeave();
 
     if (this.userId) {
       this.selection.clearSelection(this.userId);
     }
+  }
+
+  protected toggleMembers(): void {
+    if (this.busy() || !this.selectedHousehold()) return;
+    this.membersOpen.update(open => !open);
+  }
+
+  protected toggleInvitations(): void {
+    if (!this.canRename() || this.busy()) {
+      return;
+    }
+    if (this.invitationsOpen()) {
+      this.closeInvitations();
+    } else {
+      this.invitationsOpen.set(true);
+    }
+  }
+
+  private closeInvitations(): void {
+    this.invitationsOpen.set(false);
+    this.invitationsBusy.set(false);
   }
 
   protected toggleRecentlyDeleted(): void {
@@ -302,6 +351,7 @@ export class HouseholdManagement {
     }
 
     this.error.set('');
+    this.cancelLeave();
     this.confirmationName.reset();
     this.confirmingDelete.set(true);
   }
@@ -351,6 +401,90 @@ export class HouseholdManagement {
       error: error => {
         if (error.status === 400) {
           this.error.set('The household name could not be confirmed. Refresh and try again.');
+        } else {
+          this.handleError(error);
+        }
+      }
+    });
+  }
+
+  protected beginLeave(): void {
+    if (this.busy() || !this.selectedHousehold() || this.departureRefreshRequired()) return;
+    this.cancelDelete();
+    this.error.set('');
+    this.departureNotice.set('');
+    this.confirmingLeave.set(true);
+  }
+
+  protected cancelLeave(): void {
+    this.confirmingLeave.set(false);
+  }
+
+  protected leaveHousehold(): void {
+    const household = this.selectedHousehold();
+    if (!household || !this.confirmingLeave() || this.busy() || this.departureRefreshRequired()) return;
+
+    this.leaving.set(true);
+    this.cancelLeave();
+    this.error.set('');
+    this.departureNotice.set('');
+    let departed = false;
+    let departureError = '';
+
+    // After a committed or ambiguous departure, discard cached access and
+    // re-fetch the authoritative list before presenting any household.
+    const discardSelection = () => {
+      this.households.set([]);
+      this.clearSelection();
+      this.recentlyDeletedOpen.set(false);
+      this.deletedHouseholds.set([]);
+      this.departureRefreshRequired.set(true);
+    };
+
+    this.householdService.leaveHousehold(household.id, household.role).pipe(
+      tap(() => {
+        departed = true;
+        discardSelection();
+        this.departureNotice.set('You left ' + household.name + '.');
+      }),
+      catchError((error: HttpErrorResponse) => {
+        if (error.status === 401 || error.status === 403) {
+          return throwError(() => error);
+        }
+        departureError = error.status === 409
+          ? 'Your membership role changed. Review the refreshed households before trying again.'
+          : 'Unable to confirm departure. Review the refreshed households before trying again.';
+        discardSelection();
+        return of(undefined);
+      }),
+      switchMap(() => this.householdService.getHouseholds()),
+      takeUntilDestroyed(this.destroyRef),
+      finalize(() => this.leaving.set(false))
+    ).subscribe({
+      next: households => {
+        const accessible = departed
+          ? households.filter(item => item.id !== household.id) : households;
+        this.households.set(accessible);
+        const next = accessible.find(item => item.id === household.id) ?? accessible[0];
+        if (next) {
+          this.selectHousehold(next.id);
+        } else {
+          this.clearSelection();
+        }
+        this.departureRefreshRequired.set(false);
+        this.error.set(departureError);
+      },
+      error: (error: HttpErrorResponse) => {
+        if (error.status === 401) {
+          this.households.set([]);
+          this.clearSelection();
+          void this.router.navigateByUrl('/login');
+        } else if (this.departureRefreshRequired()) {
+          this.error.set(departed
+            ? 'You left the household, but the household list could not be refreshed. Retry loading households.'
+            : 'Unable to confirm departure or refresh household access. Retry loading households.');
+        } else if (error.status === 403 && error.error?.message === 'The last active owner cannot leave the household.') {
+          this.error.set('The last active owner cannot leave. Another active owner is required.');
         } else {
           this.handleError(error);
         }

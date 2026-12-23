@@ -1,0 +1,89 @@
+:host {
+  display: block;
+  margin-top: 12px;
+}
+
+.members-heading, .member-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.members-heading h4, .member-row p {
+  margin: 0;
+}
+
+.members-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.member-row {
+  border-radius: 10px;
+  border: 1px solid var(--rh-border);
+  padding: 12px;
+  background: var(--rh-input);
+  overflow-wrap: anywhere;
+}
+
+.member-row p, .current-user {
+  font-size: 0.875rem;
+  color: var(--rh-muted);
+}
+
+.member-role {
+  font-weight: 600;
+  color: var(--rh-accent);
+}
+
+.refresh-members, .change-member-role, .cancel-role-change, .cancel-member-removal {
+  background: var(--rh-input);
+  color: var(--rh-accent);
+  border: 1px solid var(--rh-border);
+
+  &:hover:not(:disabled) {
+    background: var(--rh-subtle);
+  }
+}
+
+.role-confirmation {
+  margin-top: 12px;
+  border: 1px solid var(--rh-border);
+  border-radius: 10px;
+  padding: 12px;
+  background: var(--rh-input);
+}
+
+.role-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.remove-member {
+  background: var(--rh-input);
+  color: var(--rh-danger);
+  border: 1px solid var(--rh-danger);
+
+  &:hover:not(:disabled) {
+    background: var(--rh-subtle);
+  }
+}
+
+.removal-confirmation {
+  border-color: var(--rh-danger);
+}
+
+.confirm-member-removal {
+  background: var(--rh-danger);
+  color: var(--rh-on-danger);
+
+  &:hover:not(:disabled) {
+    background: var(--rh-danger-hover);
+  }
+}

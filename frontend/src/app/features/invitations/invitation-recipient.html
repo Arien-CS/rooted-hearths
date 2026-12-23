@@ -1,0 +1,53 @@
+<section class="rh-card recipient-card">
+  <h2>Join a household</h2>
+  @if (error()) {
+    <p class="field-error" role="alert">{{ error() }}</p>
+  }
+  @if (registrationNotice()) {
+    <p role="status">{{ registrationNotice() }}</p>
+  }
+  @if (registering()) {
+    <app-registration-wizard [invitationToken]="token()"
+      (back)="closeRegistration()" (activated)="accountActivated()" />
+  } @else if (accepted(); as household) {
+    <p role="status">You've joined <strong>{{ household.name }}</strong>.</p>
+    <button type="button" (click)="leave()">Open dashboard</button>
+  } @else {
+    @if (!token()) {
+      <form (submit)="$event.preventDefault(); useCode()">
+        <label for="join-code">Invitation code</label>
+        <input id="join-code" type="text" [formControl]="code" maxlength="43"
+          autocomplete="off" spellcheck="false" autocapitalize="off" [readOnly]="busy()" />
+        <button type="submit" [disabled]="busy()">Continue</button>
+      </form>
+      @if (!session() && !sessionFailed() && !busy()) {
+        <button type="button" class="secondary" (click)="openRegistration()">Resume registration</button>
+      }
+    } @else {
+      <p>Invitation received. Accept only if you recognize the sender.</p>
+      @if (sessionFailed()) {
+        <p role="alert">Unable to check your session.</p>
+        <button type="button" (click)="checkSession()" [disabled]="busy()">Retry</button>
+      } @else if (session()) {
+        <p>Use the account with the verified contact details specified by the sender.</p>
+        <button type="button" (click)="accept()" [disabled]="busy()">
+          {{ busy() ? 'Please wait…' : 'Accept invitation' }}
+        </button>
+        <button type="button" class="secondary" (click)="signOut()" [disabled]="busy()">Use another account</button>
+      } @else if (!busy() || loginForm.dirty) {
+        <form [formGroup]="loginForm" (submit)="$event.preventDefault(); login()">
+          <h3>Sign in to accept</h3>
+          <label for="join-email">Email</label>
+          <input id="join-email" type="email" formControlName="email" maxlength="256" autocomplete="username" [readOnly]="busy()" />
+          <label for="join-password">Password</label>
+          <input id="join-password" type="password" formControlName="password" maxlength="128" autocomplete="current-password" [readOnly]="busy()" />
+          <button type="submit" [disabled]="busy() || loginForm.invalid">Sign in</button>
+        </form>
+        <button type="button" class="secondary" (click)="openRegistration()" [disabled]="busy()">Create an account</button>
+      } @else {
+        <p role="status">Checking your session…</p>
+      }
+    }
+    <button type="button" class="secondary" (click)="leave()" [disabled]="busy()">Cancel</button>
+  }
+</section>

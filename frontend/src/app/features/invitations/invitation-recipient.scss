@@ -1,0 +1,23 @@
+.recipient-card {
+  max-width: 520px;
+  display: grid;
+  gap: 16px;
+
+  h2, h3, p {
+    margin: 0;
+  }
+
+  p {
+    line-height: 1.5;
+  }
+
+  .secondary {
+    background: var(--rh-input);
+    color: var(--rh-accent);
+    border: 1px solid var(--rh-border);
+  }
+
+  .secondary:hover:not(:disabled) {
+    background: var(--rh-subtle);
+  }
+}

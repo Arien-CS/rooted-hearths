@@ -106,4 +106,20 @@ public class AuthenticationTests
         Assert.Equal(HttpStatusCode.Unauthorized, deleted.StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, restore.StatusCode);
     }
+
+    [Fact]
+    public async Task InvitationEndpoints_RejectUnauthenticatedUsers()
+    {
+        var url = $"/api/households/{Guid.NewGuid()}/invitations";
+
+        using var list = await _client.GetAsync(url);
+        using var create = await _client.PostAsJsonAsync(
+            url, new { Email = "recipient@example.test" });
+        using var revoke = await _client.PostAsync(
+            $"{url}/{Guid.NewGuid()}/revoke", null);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, list.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, create.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, revoke.StatusCode);
+    }
 }

@@ -1,0 +1,161 @@
+:host {
+  display: block;
+  min-width: 0;
+  margin-top: 16px;
+}
+
+h4 {
+  margin: 0;
+  font-size: 1.06rem;
+}
+
+p {
+  margin: 0;
+  line-height: 1.5;
+  color: var(--rh-muted);
+}
+
+.invitation-form,
+.invitation-code,
+.invitation-row,
+.former-member-row {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--rh-border);
+  border-radius: 12px;
+  background: var(--rh-surface);
+}
+
+.invitation-form {
+  margin: 12px 0 20px;
+}
+
+.invitation-code {
+  background: var(--rh-selected);
+  margin-bottom: 16px;
+}
+
+.invitation-code input {
+  font-family: ui-monospace, monospace;
+  min-width: 0;
+}
+
+.invite-actions,
+.invite-list-heading,
+.former-list-heading {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.invite-list-heading,
+.former-list-heading {
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.invitation-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  margin-top: 10px;
+}
+
+.invite-recipient {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.invite-recipient span,
+.invite-expiration {
+  color: var(--rh-muted);
+  font-size: .85rem;
+}
+
+.invitation-status {
+  background: var(--rh-subtle);
+  border: 1px solid var(--rh-border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: .8rem;
+  font-weight: 650;
+  color: var(--rh-text);
+}
+
+.invitation-status.pending {
+  background: var(--rh-selected);
+  color: var(--rh-accent);
+}
+
+.invite-expiration,
+.revoke-confirmation,
+.invitation-row > button {
+  grid-column: 1 / -1;
+}
+
+.invitation-row > button {
+  justify-self: start;
+}
+
+.secondary-button {
+  background: var(--rh-input);
+  border: 1px solid var(--rh-border);
+  color: var(--rh-accent);
+}
+
+.secondary-button:hover:not(:disabled) {
+  background: var(--rh-subtle);
+}
+
+.danger-outline {
+  background: var(--rh-surface);
+  border: 1px solid var(--rh-error);
+  color: var(--rh-error);
+}
+
+.danger-outline:hover:not(:disabled) {
+  background: var(--rh-subtle);
+}
+
+.danger-button {
+  background: var(--rh-danger);
+  color: var(--rh-on-danger);
+}
+
+.danger-button:hover:not(:disabled) {
+  background: var(--rh-danger-hover);
+}
+
+.revoke-confirmation {
+  display: grid;
+  gap: 10px;
+  border-top: 1px solid var(--rh-border);
+  padding-top: 12px;
+}
+
+.field-error {
+  color: var(--rh-error);
+}
+
+.former-member-panel {
+  margin: 12px 0;
+}
+
+.former-list-heading {
+  margin-top: 12px;
+}
+
+.former-member-row {
+  margin-top: 10px;
+}
+
+.former-member-row button {
+  justify-self: start;
+}
+
+.invite-back[aria-pressed="true"] {
+  background: var(--rh-selected);
+}

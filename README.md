@@ -2,7 +2,7 @@
 
 A self-hosted, open-source household organizer for couples and families. The project aims to make shared scheduling, everyday tasks, and personal memories easier to manage without mandatory paid subscriptions.
 
-**Status:** Planning and initial repository setup. No application features are implemented yet.
+**Status:** Active development. The authentication, database, household management and invitation foundations are implemented; shared organizer features and production deployment are still in development.
 
 ## Planned first release
 - Individual accounts and multiple households

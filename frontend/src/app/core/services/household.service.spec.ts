@@ -164,4 +164,55 @@ describe('HouseholdService', () => {
     expect(request.request.method).toBe('POST');
     request.flush(household);
   });
+  it('refreshes CSRF before changing a role and encodes both identifiers', () => {
+    const url = '/api/households/test%20house/members/test%20user/role';
+    service.changeMemberRole('test house', 'test user', 'Member', 'Administrator').subscribe();
+    httpMock.expectNone(url);
+    httpMock.expectOne('/api/auth/csrf').flush(null);
+    const request = httpMock.expectOne(url);
+    expect(request.request.method).toBe('PATCH');
+    expect(request.request.body).toEqual({ expectedRole: 'Member', role: 'Administrator' });
+    request.flush(null);
+  });
+
+  it('does not change roles when CSRF initialization fails', () => {
+    service.changeMemberRole('house', 'user', 'Member', 'Administrator')
+      .subscribe({ error: error => expect(error.status).toBe(403) });
+    httpMock.expectOne('/api/auth/csrf').flush(null, { status: 403, statusText: 'Forbidden' });
+    httpMock.expectNone('/api/households/house/members/user/role');
+  });
+  it('refreshes CSRF before removing a member and encodes both identifiers', () => {
+    const url = '/api/households/test%20house/members/test%20user/remove';
+    service.removeMember('test house', 'test user', 'Administrator').subscribe();
+    httpMock.expectNone(url);
+    httpMock.expectOne('/api/auth/csrf').flush(null);
+    const request = httpMock.expectOne(url);
+    expect(request.request.method).toBe('POST');
+    expect(request.request.body).toEqual({ expectedRole: 'Administrator' });
+    request.flush(null);
+  });
+
+  it('does not remove a member when CSRF initialization fails', () => {
+    service.removeMember('house', 'user', 'Member')
+      .subscribe({ error: error => expect(error.status).toBe(403) });
+    httpMock.expectOne('/api/auth/csrf').flush(null, { status: 403, statusText: 'Forbidden' });
+    httpMock.expectNone('/api/households/house/members/user/remove');
+  });
+  it('refreshes CSRF before leaving and encodes the household identifier', () => {
+    const url = '/api/households/test%20house/leave';
+    service.leaveHousehold('test house', 'Owner').subscribe();
+    httpMock.expectNone(url);
+    httpMock.expectOne('/api/auth/csrf').flush(null);
+    const request = httpMock.expectOne(url);
+    expect(request.request.method).toBe('POST');
+    expect(request.request.body).toEqual({ expectedRole: 'Owner' });
+    request.flush(null);
+  });
+
+  it('does not leave a household when CSRF initialization fails', () => {
+    service.leaveHousehold('house', 'Member')
+      .subscribe({ error: error => expect(error.status).toBe(403) });
+    httpMock.expectOne('/api/auth/csrf').flush(null, { status: 403, statusText: 'Forbidden' });
+    httpMock.expectNone('/api/households/house/leave');
+  });
 });

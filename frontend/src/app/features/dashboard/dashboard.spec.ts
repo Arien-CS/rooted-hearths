@@ -87,8 +87,7 @@ describe('Dashboard', () => {
       .toContain(secondHousehold.name);
     expect(fixture.nativeElement.querySelector('.selected-household').textContent)
       .toContain(secondHousehold.role);
-    expect(fixture.nativeElement.querySelector('.household-option.selected').textContent)
-      .toContain(secondHousehold.name);
+    expect(fixture.nativeElement.querySelectorAll('.household-option')).toHaveLength(0);
   });
 
   it('should select and save the first household when no selection was remembered', () => {
@@ -108,19 +107,19 @@ describe('Dashboard', () => {
       .toContain(firstHousehold.name);
   });
 
-  it('should persist a household chosen by the authenticated user', () => {
+  it('should show only the active household and direct switching to management', () => {
     render();
     saveSelection.mockClear();
 
-    const options: NodeListOf<HTMLButtonElement> =
-      fixture.nativeElement.querySelectorAll('.household-option');
-    options[1].click();
-    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelectorAll('.household-option')).toHaveLength(0);
+    expect(fixture.nativeElement.textContent).not.toContain(secondHousehold.name);
+    expect(fixture.nativeElement.textContent).not.toContain('Switch household');
+    expect(fixture.nativeElement.querySelector('.sign-out')).toBeTruthy();
 
-    expect(saveSelection).toHaveBeenCalledWith(userId, secondHousehold.id);
-    expect(fixture.nativeElement.querySelector('.selected-household').textContent)
-      .toContain(secondHousehold.name);
-    expect(options[1].getAttribute('aria-pressed')).toBe('true');
+    click('.manage-households');
+
+    expect(navigateByUrl).toHaveBeenCalledWith('/households');
+    expect(saveSelection).not.toHaveBeenCalled();
   });
 
   it('should clear a remembered selection when the user has no accessible households', () => {
