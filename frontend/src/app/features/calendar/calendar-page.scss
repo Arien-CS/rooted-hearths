@@ -327,3 +327,39 @@
     margin-top: 16px;
   }
 }
+
+.calendar-zone-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 14px;
+}
+
+.calendar-zone-actions .calendar-zone {
+  margin: 0;
+}
+
+.create-event {
+  min-height: 44px;
+  padding: 8px 14px;
+}
+
+.calendar-notice {
+  background: var(--rh-subtle);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 0 0 12px;
+  color: var(--rh-text);
+}
+
+@media (max-width: 480px) {
+  .calendar-zone-actions {
+    align-items: flex-start;
+  }
+
+  .create-event {
+    width: 100%;
+  }
+}

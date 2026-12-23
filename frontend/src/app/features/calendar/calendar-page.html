@@ -7,11 +7,15 @@
       }
     </div>
     <div class="calendar-actions">
-      <button type="button" class="secondary-button dashboard-back" (click)="back()">Dashboard</button>
+      <button type="button" class="secondary-button dashboard-back" [disabled]="navigationBlocked()" (click)="back()">Dashboard</button>
       <button type="button" class="secondary-button calendar-refresh"
-        (click)="refresh()" [disabled]="busy()">Refresh</button>
+        (click)="refresh()" [disabled]="navigationBlocked()">Refresh</button>
     </div>
   </header>
+
+  @if (notice()) {
+    <p class="calendar-notice" role="status">{{ notice() }}</p>
+  }
 
   @if (error()) {
     <p class="field-error" role="alert">{{ error() }}</p>
@@ -26,25 +30,36 @@
     <div class="calendar-toolbar">
       <div class="month-navigation">
         <button type="button" class="secondary-button month-previous"
-          aria-label="Previous month" [disabled]="busy()" (click)="moveMonth(-1)">‹</button>
+          aria-label="Previous month" [disabled]="navigationBlocked()" (click)="moveMonth(-1)">‹</button>
         <h3 class="month-title" aria-live="polite">{{ monthLabel() }}</h3>
         <button type="button" class="secondary-button month-next"
-          aria-label="Next month" [disabled]="busy()" (click)="moveMonth(1)">›</button>
+          aria-label="Next month" [disabled]="navigationBlocked()" (click)="moveMonth(1)">›</button>
       </div>
       <div class="calendar-view-actions">
         <button type="button" class="secondary-button calendar-today"
-          [disabled]="busy()" (click)="goToday()">Today</button>
+          [disabled]="navigationBlocked()" (click)="goToday()">Today</button>
         <div class="view-toggle" role="group" aria-label="Calendar view">
           <button type="button" class="secondary-button month-view"
             [class.active]="view() === 'month'" [attr.aria-pressed]="view() === 'month'"
-            (click)="setView('month')">Month</button>
+            [disabled]="editorDay() !== null" (click)="setView('month')">Month</button>
           <button type="button" class="secondary-button agenda-view"
             [class.active]="view() === 'agenda'" [attr.aria-pressed]="view() === 'agenda'"
-            (click)="setView('agenda')">Agenda</button>
+            [disabled]="editorDay() !== null" (click)="setView('agenda')">Agenda</button>
         </div>
       </div>
     </div>
-    <p class="calendar-zone">Times shown in {{ zone() }}</p>
+    <div class="calendar-zone-actions">
+      <p class="calendar-zone">Times shown in {{ zone() }}</p>
+      @if (!editorDay() && loaded()) {
+        <button type="button" class="create-event" [disabled]="navigationBlocked()"
+          (click)="openCreate()">New event</button>
+      }
+    </div>
+    @if (editorDay(); as day) {
+      <app-calendar-event-editor [day]="day" [zone]="zone()" [saving]="savingEvent()"
+        [uncertain]="creationUncertain()" [serverError]="creationError()"
+        (save)="createEvent($event)" (cancel)="cancelCreate()" />
+    }
 
     @if (loading()) {
       <p role="status">Loading events...</p>
@@ -63,6 +78,7 @@
               [class.today]="today() === day.key"
               [attr.aria-pressed]="selectedDay() === day.key"
               [attr.aria-current]="today() === day.key ? 'date' : null"
+              [disabled]="editorDay() !== null"
               [attr.aria-label]="day.label + ', ' + day.events.length + ' events'"
               (click)="selectDay(day.key)">
               <span class="day-top">

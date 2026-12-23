@@ -5,7 +5,7 @@
 The initial calendar is household-shared, with a separate event ID for each
 record. Personal visibility, recurrence, source metadata, colors and external
 calendar subscriptions will be implemented explicitly in later increments.
-The calendar API is implemented. The first frontend increment adds read-only monthly and agenda views; event editing controls follow.
+The calendar API and monthly/agenda views are implemented, with event creation in the current increment. Editing and recovery controls follow.
 
 - A timed event stores UTC start/end instants and its original IANA time-zone
   identifier. The API rejects unknown zones and normalizes incoming instants
@@ -107,7 +107,30 @@ request clears the selection and private calendar content. A failed list is
 not displayed as an empty calendar.
 
 The frontend service exposes create/edit/delete/restore operations with CSRF
-refresh and revision parameters in preparation for the next increment. No
-mutation controls are exposed in this first read-only page. The responsive
+refresh and revision parameters. The responsive
 grid and agenda use existing theme tokens; on narrow screens day counts are
 shown instead of truncated titles, with event details below the grid.
+
+
+## Event creation
+
+The New event button opens a responsive form for the selected calendar day.
+Timed events default to 9:00–10:00 in the current device zone. The form
+validates title and optional text lengths, dates and positive duration.
+Nonexistent or ambiguous wall times at a DST transition are rejected for
+now, rather than silently choosing an offset; a future editor can offer an
+explicit offset choice. Timed events are sent as UTC instants with the device
+zone recorded. All-day events use a user-friendly inclusive Last day input,
+converted by civil-date arithmetic to the API's exclusive end; no time zone
+conversion is applied to these dates.
+
+Navigation and duplicate submissions are blocked while the editor is open
+or a request is in flight. A confirmed create reloads the appropriate month
+and selects the event's start day, including events outside the prior view.
+Known validation/rate-limit failures preserve the draft. An ambiguous
+network/server failure disables submission until the user closes the form
+and reviews the refreshed month; no automatic POST retry occurs. This
+reduces accidental duplicates, but is not server-side idempotency.
+Authorization failure clears the editor and calendar data. Event edits,
+deletion/restoration UI, real-time synchronization and recurrence remain
+separate increments.

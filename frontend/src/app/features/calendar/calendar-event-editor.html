@@ -1,0 +1,61 @@
+<section class="editor-card" aria-labelledby="event-editor-title">
+  <h3 id="event-editor-title">New event</h3>
+  <form [formGroup]="form" novalidate (submit)="$event.preventDefault(); submit()">
+    <fieldset [disabled]="saving() || uncertain()">
+      <label for="event-title">Title</label>
+      <input id="event-title" type="text" formControlName="title" maxlength="160" required />
+
+      <label class="all-day-option">
+        <input id="event-all-day" type="checkbox" formControlName="isAllDay" />
+        All-day event
+      </label>
+
+      <div class="date-time-fields">
+        <div class="editor-field">
+          <label for="event-start-date">Start date</label>
+          <input id="event-start-date" type="date" formControlName="startDate" required />
+        </div>
+        @if (!form.controls.isAllDay.value) {
+          <div class="editor-field">
+            <label for="event-start-time">Start time</label>
+            <input id="event-start-time" type="time" formControlName="startTime" required />
+          </div>
+        }
+        <div class="editor-field">
+          <label for="event-end-date">{{ form.controls.isAllDay.value ? 'Last day' : 'End date' }}</label>
+          <input id="event-end-date" type="date" formControlName="endDate" required />
+        </div>
+        @if (!form.controls.isAllDay.value) {
+          <div class="editor-field">
+            <label for="event-end-time">End time</label>
+            <input id="event-end-time" type="time" formControlName="endTime" required />
+          </div>
+        }
+      </div>
+      @if (!form.controls.isAllDay.value) {
+        <p class="editor-help">Times are in {{ zone() }}.</p>
+      }
+
+      <label for="event-location">Location (optional)</label>
+      <input id="event-location" type="text" formControlName="location" maxlength="300" />
+
+      <label for="event-description">Notes (optional)</label>
+      <textarea id="event-description" formControlName="description" maxlength="4000" rows="3"></textarea>
+    </fieldset>
+
+    @if (validationError()) {
+      <p class="field-error" role="alert">{{ validationError() }}</p>
+    }
+    @if (serverError()) {
+      <p class="field-error" role="alert">{{ serverError() }}</p>
+    }
+    <div class="editor-actions">
+      <button type="button" class="editor-cancel" [disabled]="saving()" (click)="cancel.emit()">
+        {{ uncertain() ? 'Review calendar' : 'Cancel' }}
+      </button>
+      <button type="submit" class="event-save" [disabled]="saving() || uncertain()">
+        {{ saving() ? 'Saving...' : 'Create event' }}
+      </button>
+    </div>
+  </form>
+</section>

@@ -1,0 +1,112 @@
+:host {
+  display: block;
+  min-width: 0;
+}
+
+.editor-card {
+  margin: 12px 0 18px;
+  padding: clamp(12px, 2vw, 20px);
+  background: var(--rh-input);
+  border: 1px solid var(--rh-border);
+  border-radius: 12px;
+}
+
+h3 {
+  margin: 0 0 14px;
+}
+
+fieldset {
+  display: grid;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  margin: 0;
+  gap: 10px;
+}
+
+input,
+textarea {
+  min-width: 0;
+  max-width: 100%;
+}
+
+textarea {
+  width: 100%;
+  padding: 12px;
+  resize: vertical;
+  font: inherit;
+  color: var(--rh-text);
+  background: var(--rh-input);
+  border: 1px solid var(--rh-border);
+  border-radius: 10px;
+  outline-color: var(--rh-focus);
+}
+
+textarea:focus-visible {
+  outline: 3px solid var(--rh-focus);
+  outline-offset: 3px;
+}
+
+.all-day-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+}
+
+.all-day-option input {
+  width: 22px;
+  height: 22px;
+  accent-color: var(--rh-accent);
+}
+
+.date-time-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.editor-field {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.editor-help,
+.field-error {
+  margin: 0;
+}
+
+.editor-help {
+  color: var(--rh-muted);
+  font-size: .85rem;
+}
+
+.editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.editor-cancel {
+  background: var(--rh-input);
+  border: 1px solid var(--rh-border);
+  color: var(--rh-accent);
+}
+
+.editor-cancel:hover:not(:disabled) {
+  background: var(--rh-subtle);
+}
+
+@media (max-width: 480px) {
+  .date-time-fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .editor-actions button {
+    flex: 1 1 100px;
+    min-height: 44px;
+  }
+}

@@ -21,6 +21,7 @@ describe('CalendarPage', () => {
   const saveSelection = vi.fn();
   const clearSelection = vi.fn();
   const list = vi.fn();
+  const create = vi.fn();
   const navigateByUrl = vi.fn();
 
   function currentEvent(overrides: Partial<CalendarEvent> = {}): CalendarEvent {
@@ -41,6 +42,7 @@ describe('CalendarPage', () => {
     getHouseholds.mockReturnValue(of([other, household]));
     getSelection.mockReturnValue(household.id);
     list.mockReturnValue(of([currentEvent()]));
+    create.mockReturnValue(of(currentEvent()));
     navigateByUrl.mockResolvedValue(true);
     await TestBed.configureTestingModule({
       imports: [CalendarPage],
@@ -48,7 +50,7 @@ describe('CalendarPage', () => {
         { provide: AuthService, useValue: { getSession } },
         { provide: HouseholdService, useValue: { getHouseholds } },
         { provide: HouseholdSelectionService, useValue: { getSelection, saveSelection, clearSelection } },
-        { provide: CalendarService, useValue: { list } },
+        { provide: CalendarService, useValue: { list, create } },
         { provide: Router, useValue: { navigateByUrl } }
       ]
     }).compileComponents();
@@ -166,4 +168,129 @@ describe('CalendarPage', () => {
     fixture.detectChanges();
     expect(list).toHaveBeenCalledWith(household.id, expect.any(Object) as CalendarRange);
   });
+  function setInput(selector: string, value: string): void {
+    const field = fixture.nativeElement.querySelector(selector) as HTMLInputElement;
+    field.value = value;
+    field.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+  }
+
+  function submitEvent(): void {
+    fixture.nativeElement.querySelector('app-calendar-event-editor form')
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+  }
+
+  it('prefills the selected calendar day, validates title and creates a timed event', () => {
+    render();
+    const first = fixture.nativeElement.querySelector('.calendar-day') as HTMLButtonElement;
+    first.click();
+    fixture.detectChanges();
+    click('.create-event');
+    const day = monthRange(new Date()).startDate;
+    expect(fixture.nativeElement.querySelector('#event-start-date').value).toBe(day);
+    expect(fixture.nativeElement.querySelector('#event-end-date').value).toBe(day);
+    submitEvent();
+    expect(create).not.toHaveBeenCalled();
+    setInput('#event-title', 'New meeting');
+    const saved = currentEvent({
+      title: 'New meeting', isAllDay: false,
+      startsAtUtc: new Date(day + 'T09:00').toISOString(),
+      endsAtUtc: new Date(day + 'T10:00').toISOString(),
+      timeZoneId: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+      startDate: null, endDateExclusive: null
+    });
+    create.mockReturnValue(of(saved));
+    list.mockReturnValue(of([saved]));
+    submitEvent();
+    expect(create).toHaveBeenCalledWith(household.id, expect.objectContaining({
+      title: 'New meeting', expectedRevision: null, isAllDay: false,
+      startsAtUtc: saved.startsAtUtc, endsAtUtc: saved.endsAtUtc,
+      startDate: null, endDateExclusive: null
+    }));
+    expect(fixture.nativeElement.querySelector('app-calendar-event-editor')).toBeNull();
+    expect(fixture.nativeElement.textContent).toContain('Event created.');
+    expect(fixture.nativeElement.querySelector('.selected-day-events').textContent).toContain('New meeting');
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it('creates a date-only all-day event and blocks duplicate submissions while pending', () => {
+    render();
+    click('.create-event');
+    click('#event-all-day');
+    setInput('#event-title', 'Fictional holiday');
+    setInput('#event-start-date', '2027-12-31');
+    setInput('#event-end-date', '2027-12-31');
+    const pending = new Subject<CalendarEvent>();
+    create.mockReturnValue(pending);
+    submitEvent();
+    submitEvent();
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledWith(household.id, expect.objectContaining({
+      title: 'Fictional holiday', isAllDay: true, startDate: '2027-12-31',
+      endDateExclusive: '2028-01-01', startsAtUtc: null, endsAtUtc: null, timeZoneId: null
+    }));
+    expect(fixture.nativeElement.querySelector('.editor-cancel').disabled).toBe(true);
+    expect(fixture.nativeElement.querySelector('.month-next').disabled).toBe(true);
+    const saved = currentEvent({ title: 'Fictional holiday',
+      startDate: '2027-12-31', endDateExclusive: '2028-01-01' });
+    list.mockReturnValue(of([saved]));
+    pending.next(saved);
+    pending.complete();
+    fixture.detectChanges();
+    expect(list).toHaveBeenLastCalledWith(household.id, expect.objectContaining({
+      startDate: '2027-12-01', endDateExclusive: '2028-01-01'
+    }));
+    expect(fixture.nativeElement.querySelector('.selected-day-events').textContent).toContain('Fictional holiday');
+  });
+
+  it('preserves the form on a known validation failure', () => {
+    render();
+    click('.create-event');
+    setInput('#event-title', 'Original draft');
+    create.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 400 })));
+    submitEvent();
+    expect(fixture.nativeElement.textContent).toContain('event details were rejected');
+    expect(fixture.nativeElement.querySelector('#event-title').value).toBe('Original draft');
+    expect(fixture.nativeElement.querySelector('.event-save').disabled).toBe(false);
+  });
+
+  it('blocks retries after an uncertain save until the calendar is reviewed', () => {
+    render();
+    click('.create-event');
+    setInput('#event-title', 'Original draft');
+    create.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+    submitEvent();
+    expect(fixture.nativeElement.textContent).toContain('save could not be confirmed');
+    expect(fixture.nativeElement.querySelector('.event-save').disabled).toBe(true);
+    submitEvent();
+    expect(create).toHaveBeenCalledTimes(1);
+    click('.editor-cancel');
+    expect(fixture.nativeElement.querySelector('app-calendar-event-editor')).toBeNull();
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(fixture.nativeElement.textContent).toContain('Check this calendar');
+  });
+
+  it('clears private calendar content and the editor on a denied creation', () => {
+    render();
+    click('.create-event');
+    setInput('#event-title', 'Private draft');
+    create.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 404 })));
+    submitEvent();
+    expect(fixture.nativeElement.querySelector('app-calendar-event-editor')).toBeNull();
+    expect(fixture.nativeElement.textContent).not.toContain('Fictional shared event');
+    expect(fixture.nativeElement.textContent).not.toContain('Private draft');
+    expect(clearSelection).toHaveBeenCalledWith(userId);
+  });
+
+  it('cancels a draft without issuing a request', () => {
+    render();
+    click('.create-event');
+    setInput('#event-title', 'Canceled draft');
+    click('.editor-cancel');
+    expect(create).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.querySelector('app-calendar-event-editor')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.month-next').disabled).toBe(false);
+  });
+
 });
