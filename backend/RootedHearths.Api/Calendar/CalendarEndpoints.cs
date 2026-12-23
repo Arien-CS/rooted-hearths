@@ -67,6 +67,67 @@ public static class CalendarEndpoints
             if (!await ValidCsrf(context, antiforgery)) return Results.BadRequest("Invalid security token.");
             return Respond(await service.RestoreAsync(userId, id, eventId, request.ExpectedRevision, ct));
         });
+        // Explicit opt-in occurrence/series API. Existing clients keep their
+        // ordinary-event routes and never receive synthetic editable IDs.
+        var recurrence = app.MapGroup("/api/households/{id:guid}/calendar")
+            .RequireAuthorization().RequireRateLimiting(RateLimitPolicy)
+            .WithMetadata(new CalendarEndpointMarker());
+
+        recurrence.MapGet("/occurrences", async (Guid id,
+            string? startsAtUtc, string? endsAtUtc, string? startDate, string? endDateExclusive,
+            bool? deleted, HttpContext context, CalendarService service, CancellationToken ct) =>
+        {
+            if (!TryUser(context, out var userId)) return Results.Unauthorized();
+            var range = CalendarValidation.ParseRange(startsAtUtc, endsAtUtc, startDate, endDateExclusive);
+            return Respond(await service.ListOccurrencesAsync(userId, id, range, deleted == true, ct));
+        });
+
+        // Whole-series operations target only anchor IDs and anchor revisions.
+        // There is intentionally no single-occurrence mutation endpoint yet.
+        recurrence.MapGet("/series/{seriesId:guid}", async (Guid id, Guid seriesId,
+            HttpContext context, CalendarService service, CancellationToken ct) =>
+        {
+            if (!TryUser(context, out var userId)) return Results.Unauthorized();
+            return Respond(await service.GetSeriesAsync(userId, id, seriesId, ct));
+        });
+
+        recurrence.MapPost("/series", async (Guid id, CalendarSeriesRequest request,
+            HttpContext context, IAntiforgery antiforgery, CalendarService service, CancellationToken ct) =>
+        {
+            if (!TryUser(context, out var userId)) return Results.Unauthorized();
+            if (!await ValidCsrf(context, antiforgery)) return Results.BadRequest("Invalid security token.");
+            var result = await service.CreateSeriesAsync(userId, id, request, ct);
+            return result.Status == CalendarStatus.Success && result.Series is { } created
+                ? Results.Created($"/api/households/{id}/calendar/series/{created.Anchor.Id}", created)
+                : Respond(result);
+        });
+
+        recurrence.MapPut("/series/{seriesId:guid}", async (Guid id, Guid seriesId,
+            CalendarSeriesRequest request, HttpContext context, IAntiforgery antiforgery,
+            CalendarService service, CancellationToken ct) =>
+        {
+            if (!TryUser(context, out var userId)) return Results.Unauthorized();
+            if (!await ValidCsrf(context, antiforgery)) return Results.BadRequest("Invalid security token.");
+            return Respond(await service.EditSeriesAsync(userId, id, seriesId, request, ct));
+        });
+
+        recurrence.MapPost("/series/{seriesId:guid}/delete", async (Guid id, Guid seriesId,
+            CalendarRevisionRequest request, HttpContext context, IAntiforgery antiforgery,
+            CalendarService service, CancellationToken ct) =>
+        {
+            if (!TryUser(context, out var userId)) return Results.Unauthorized();
+            if (!await ValidCsrf(context, antiforgery)) return Results.BadRequest("Invalid security token.");
+            return Respond(await service.DeleteSeriesAsync(userId, id, seriesId, request.ExpectedRevision, ct));
+        });
+
+        recurrence.MapPost("/series/{seriesId:guid}/restore", async (Guid id, Guid seriesId,
+            CalendarRevisionRequest request, HttpContext context, IAntiforgery antiforgery,
+            CalendarService service, CancellationToken ct) =>
+        {
+            if (!TryUser(context, out var userId)) return Results.Unauthorized();
+            if (!await ValidCsrf(context, antiforgery)) return Results.BadRequest("Invalid security token.");
+            return Respond(await service.RestoreSeriesAsync(userId, id, seriesId, request.ExpectedRevision, ct));
+        });
     }
 
     private static bool TryUser(HttpContext context, out Guid userId) =>
@@ -88,6 +149,8 @@ public static class CalendarEndpoints
 
     private static IResult Respond(CalendarResult result) => result.Status switch
     {
+        CalendarStatus.Success when result.Occurrences is not null => Results.Ok(result.Occurrences),
+        CalendarStatus.Success when result.Series is not null => Results.Ok(result.Series),
         CalendarStatus.Success when result.Events is not null => Results.Ok(result.Events),
         CalendarStatus.Success when result.Event is not null => Results.Ok(result.Event),
         CalendarStatus.NotFound => Results.NotFound(),
@@ -95,6 +158,7 @@ public static class CalendarEndpoints
         CalendarStatus.InvalidInput => Results.BadRequest("Invalid calendar event or date range."),
         CalendarStatus.Conflict => Results.Conflict("The event changed. Refresh and try again."),
         CalendarStatus.RangeTooLarge => Results.UnprocessableEntity("Too many events. Choose a smaller date range."),
+        CalendarStatus.InvalidSeries => Results.UnprocessableEntity("A recurring series could not be expanded."),
         _ => Results.StatusCode(StatusCodes.Status500InternalServerError)
     };
 }

@@ -10,6 +10,25 @@ public sealed record CalendarEventRequest(
 
 public sealed record CalendarRevisionRequest(long ExpectedRevision);
 
+// Explicit series commands always supply an anchor and a complete rule.
+// Ordinary event commands remain a separate, non-recurring API.
+public sealed record CalendarRecurrenceInput(
+    string? Frequency, int? Interval, int? Count = null, string? UntilDate = null);
+
+public sealed record CalendarSeriesRequest(
+    CalendarEventRequest? Anchor, CalendarRecurrenceInput? Recurrence);
+
+public sealed record CalendarSeriesDto(
+    CalendarEventDto Anchor, CalendarRecurrenceRule Recurrence);
+
+// Render the occurrence's own span, but use Anchor.Id and Anchor.Revision
+// only in the explicit series API. Key is an opaque display identity, not
+// an editable event GUID. Ordinary events have no recurrence or source date.
+public sealed record CalendarDisplayItemDto(
+    string Key, CalendarEventDto Anchor, CalendarRecurrenceRule? Recurrence,
+    DateOnly? OriginalStartDate, DateTimeOffset? StartsAtUtc, DateTimeOffset? EndsAtUtc,
+    DateOnly? StartDate, DateOnly? EndDateExclusive);
+
 public sealed record CalendarEventDto(
     Guid Id, Guid HouseholdId, string Title, string? Description, string? Location,
     bool IsAllDay, DateTimeOffset? StartsAtUtc, DateTimeOffset? EndsAtUtc,
@@ -48,7 +67,7 @@ public static class CalendarValidation
         return utc.AddTicks(-(utc.Ticks % 10));
     }
 
-    private static bool TryDate(string? value, out DateOnly date) =>
+    internal static bool TryDate(string? value, out DateOnly date) =>
         DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture,
             DateTimeStyles.None, out date)
         && date != DateOnly.MinValue && date != DateOnly.MaxValue;

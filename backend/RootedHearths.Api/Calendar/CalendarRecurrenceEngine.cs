@@ -10,21 +10,21 @@ public sealed record CalendarOccurrence(
     DateOnly? StartDate, DateOnly? EndDateExclusive);
 
 public sealed record RecurrenceExpansion(
-    RecurrenceExpansionStatus Status, IReadOnlyList<CalendarOccurrence> Occurrences);
+    RecurrenceExpansionStatus Status, IReadOnlyList<CalendarOccurrence> Occurrences, int CandidateChecks = 0);
 
 /// <summary>Pure, bounded date calculation. Call only after the caller has
 /// authorized access to the series anchor; this is not an authorization API.</summary>
 public static class CalendarRecurrenceEngine
 {
     public const int MaxOccurrences = 500;
-    private const int MaxCandidateChecks = 20_000;
+    public const int MaxCandidateChecks = 20_000;
 
     private sealed record Schedule(
         DateOnly Anchor, TimeZoneInfo? Zone, TimeOnly StartTime,
         TimeSpan Duration, int AllDaySpan);
 
-    private static RecurrenceExpansion Failure(RecurrenceExpansionStatus status) =>
-        new(status, Array.Empty<CalendarOccurrence>());
+    private static RecurrenceExpansion Failure(RecurrenceExpansionStatus status, int candidateChecks = 0) =>
+        new(status, Array.Empty<CalendarOccurrence>(), candidateChecks);
 
     // Separate validation lets the future API reject bad rules before saving.
     public static bool IsValid(CalendarEvent item) =>
@@ -32,9 +32,11 @@ public static class CalendarRecurrenceEngine
         && BuildSchedule(item, rule) is not null;
 
     public static RecurrenceExpansion Expand(
-        CalendarEvent item, CalendarRange range, int limit = MaxOccurrences)
+        CalendarEvent item, CalendarRange range, int limit = MaxOccurrences,
+        int candidateLimit = MaxCandidateChecks, CancellationToken cancellationToken = default)
     {
-        if (limit is < 1 or > MaxOccurrences
+        cancellationToken.ThrowIfCancellationRequested();
+        if (limit is < 1 or > MaxOccurrences || candidateLimit is < 1 or > MaxCandidateChecks
             || !CalendarRecurrenceRule.TryRead(item, out var rule)
             || BuildSchedule(item, rule) is not { } schedule
             || range.StartsAtUtc >= range.EndsAtUtc
@@ -73,8 +75,10 @@ public static class CalendarRecurrenceEngine
 
         while (TryCandidateDate(schedule.Anchor, rule, slot, latest, out var candidate))
         {
-            if (++checkedCandidates > MaxCandidateChecks)
-                return Failure(RecurrenceExpansionStatus.LimitExceeded);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (checkedCandidates == candidateLimit)
+                return Failure(RecurrenceExpansionStatus.LimitExceeded, checkedCandidates);
+            checkedCandidates++;
             slot++;
             if (candidate is not { } date)
                 continue; // e.g. a monthly series on the 31st in February
@@ -92,7 +96,7 @@ public static class CalendarRecurrenceEngine
             if (overlaps)
             {
                 if (occurrences.Count == limit)
-                    return Failure(RecurrenceExpansionStatus.LimitExceeded);
+                    return Failure(RecurrenceExpansionStatus.LimitExceeded, checkedCandidates);
                 occurrences.Add(occurrence);
             }
 
@@ -100,7 +104,7 @@ public static class CalendarRecurrenceEngine
                 break;
         }
 
-        return new(RecurrenceExpansionStatus.Success, occurrences);
+        return new(RecurrenceExpansionStatus.Success, occurrences, checkedCandidates);
     }
 
     private static bool SupportedDate(DateOnly date) =>

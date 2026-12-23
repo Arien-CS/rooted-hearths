@@ -249,4 +249,26 @@ public class CalendarRecurrenceTests
         var item = AllDay("9999-12-01", "9999-12-02", "daily");
         AssertDates(Expand(item, "9999-12-28", "9999-12-30"), "9999-12-28", "9999-12-29");
     }
+
+    [Fact]
+    public void ExpansionReportsConsumedCandidateBudgetAndReturnsNoPartialResults()
+    {
+        var item = AllDay("2027-01-01", "2027-01-02", "daily");
+        var range = Window("2027-01-01", "2027-01-05");
+        var bounded = CalendarRecurrenceEngine.Expand(item, range, candidateLimit: 2);
+        Assert.Equal(RecurrenceExpansionStatus.LimitExceeded, bounded.Status);
+        Assert.Equal(2, bounded.CandidateChecks);
+        Assert.Empty(bounded.Occurrences);
+        var exact = CalendarRecurrenceEngine.Expand(item, range, candidateLimit: 4);
+        Assert.Equal(RecurrenceExpansionStatus.Success, exact.Status);
+        Assert.Equal(4, exact.CandidateChecks);
+        AssertDates(exact.Occurrences, "2027-01-01", "2027-01-02", "2027-01-03", "2027-01-04");
+
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        Assert.Throws<OperationCanceledException>(() =>
+        {
+            CalendarRecurrenceEngine.Expand(item, range, cancellationToken: cancelled.Token);
+        });
+    }
 }

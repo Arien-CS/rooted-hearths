@@ -43,9 +43,11 @@ readiness. Complete security and verification alongside features.
 - [x] Day/week views and range-aware navigation
 - [x] Accessible per-event palette and persisted colors
 - [x] Creator-only private events, shared visibility, private recovery
-- [ ] Recurrence rule storage and bounded date/time expansion engine — current increment
+- [x] Recurrence rule storage and bounded date/time expansion engine
 - [ ] Individual default colors and imported source colors
-- [ ] Series API and recurrence editor, occurrence exceptions, scoped edit/delete and recovery
+- [ ] Whole-series API, bounded combined occurrence list, whole-series recovery — current increment
+- [ ] Recurrence editor and display integration
+- [ ] Occurrence exceptions and single/future occurrence edit/delete and recovery
 - [ ] ICS import/export and real-time synchronization
 - [ ] Grocery lists: multiple personal/shared lists, items, quantities, completion and restoration
 - [ ] Tasks: assignment, due dates, recurrence, completion, restoration

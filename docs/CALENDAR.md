@@ -5,9 +5,10 @@
 The calendar stores household-bound events with a separate event ID for each
 record. The calendar API, day/week/month/agenda views, event creation, editing,
 deletion, recovery, per-event colors and personal/shared visibility are
-implemented. Recurrence storage and calculation are the current increment.
-Series API/UI, source metadata, source defaults and external calendar
-subscriptions remain later increments.
+implemented. Recurrence storage and bounded calculation are implemented;
+this increment exposes the whole-series API and combined occurrence list.
+The recurrence editor, occurrence exceptions, source metadata, source defaults
+and external calendar subscriptions remain later increments.
 
 - A timed event stores UTC start/end instants and its original IANA time-zone
   identifier. The API rejects unknown zones and normalizes incoming instants
@@ -270,7 +271,7 @@ integration synchronization and SignalR messages must enforce the same
 visibility rule, including counts, previews and notification contents.
 Do not publish sensitive metadata through household-wide messages.
 
-## Recurrence foundation (not yet exposed in the API)
+## Recurrence foundation and whole-series API
 
 The additive `AddCalendarRecurrence` migration stores a nullable rule on the
 existing event record: `recurrence_frequency` (daily, weekly, monthly or
@@ -314,16 +315,84 @@ Semantics:
   series jump arithmetically near the window; count-limited series count
   valid occurrences from the anchor. It limits candidate examination and
   result count, returning a limit status rather than a partial list.
-  Future queries must also impose a combined cap across all authorized series.
+  The occurrence-list API additionally enforces a combined cap across all
+  authorized series.
 
-The foundation is intentionally dormant: ordinary API endpoints still create
-and operate only on non-repeating events. A stored series anchor is excluded
-from ordinary list, direct read, edit, delete and recovery paths. Only test
-fixtures store series until the series API is added. There is no user-facing
-repeat selector or recurring occurrence list yet. The pure recurrence engine
-requires the caller to authorize the anchor before invoking it. Future API
-increments must apply active membership, creator-only privacy, CSRF, revision
-checks, result limits and exception ownership before expansion or mutation.
-Series edit/delete scope (one occurrence, future occurrences or all), exception
-storage, recovery, notifications and recurrence import/export are separate
-increments. Review and apply the migration before running the revised backend.
+### Explicit series commands
+
+These routes extend the existing API under
+`/api/households/{id}/calendar`. Ordinary `/events` routes and their DTOs
+remain unchanged and never return or mutate a series anchor.
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | /occurrences | List ordinary events and expanded series occurrences in a bounded range |
+| POST | /series | Create a repeating series |
+| GET | /series/{seriesId} | Read the active series anchor and rule |
+| PUT | /series/{seriesId} | Replace the whole series using the current revision |
+| POST | /series/{seriesId}/delete | Soft-delete the whole series |
+| POST | /series/{seriesId}/restore | Restore the whole series |
+
+POST and PUT series requests wrap the existing event request in `anchor`
+and supply a complete `recurrence` rule. For example, create an all-day
+weekly series with eight occurrences:
+
+```json
+{
+  "anchor": {
+    "title": "Fictional weekly chore",
+    "isAllDay": true,
+    "startDate": "2027-01-04",
+    "endDateExclusive": "2027-01-05",
+    "visibility": "shared",
+    "color": "sage"
+  },
+  "recurrence": { "frequency": "weekly", "interval": 1, "count": 8 }
+}
+```
+
+Use `untilDate` (YYYY-MM-DD) instead of `count`, or omit both for
+indefinite repetition. Creation must omit the expected revision; edits
+supply `anchor.expectedRevision` and the complete anchor and rule. Delete
+and restore take the existing `{ "expectedRevision": 1 }` request shape.
+Every successful series command returns `{ anchor, recurrence }`.
+Creation returns 201 and a Location header for the series URL.
+
+### Combined occurrence list
+
+`GET /occurrences` accepts the exact same four half-open range parameters
+and optional `deleted=true` as the ordinary events endpoint. Each item
+contains the ordinary event DTO in `anchor`, a nullable `recurrence`
+rule, a nullable original civil `originalStartDate`, an opaque `key`,
+and the actual occurrence bounds (`startsAtUtc`, `endsAtUtc`, or
+`startDate`, `endDateExclusive`). Render those outer bounds, not the
+anchor's bounds; use the anchor ID and revision for an explicit series
+command, never the occurrence key. Keys are stable across overlapping
+requests while the series schedule is unchanged. Ordinary items have a
+null rule and original start date. Results sort by date, instant and key
+in the same all-day-first ordering as ordinary events.
+
+Recovery returns matching deleted ordinary events and only one representative
+occurrence per deleted series, so there is one whole-series restore target.
+It is range-based on the scheduled occurrences, not deletion time; it is
+not an unrestricted trash index.
+
+Every route shares the existing membership/household locking, shared-or-
+creator authorization, request rate limits and no-store behavior. Series
+mutations also require CSRF protection and revision checks on edit/delete/
+restore. Only the creator may change visibility. Private series cannot
+contribute to another member's results or expansion limit. Expansion
+is bounded to 500 visible display items, 500 candidate series, 20,000
+candidate checks per series and 100,000 candidate checks per request.
+Over-limit requests fail with 422 rather than returning a misleading
+partial calendar. A highly populated household with old count-limited
+series may reach the candidate limit even in a narrow window; optimized
+expiry indexing is a future enhancement.
+
+This increment is backend-only. The existing UI continues to work with
+non-repeating events; a later increment will use the combined list and
+provide a repeat selector and whole-series edit/delete controls.
+Single-occurrence and future-only editing, exceptions, conversion between
+ordinary and repeating events, notifications and recurrence import/export
+are not included. No new migration is needed beyond the existing
+`AddCalendarRecurrence` migration, which must already be applied.

@@ -451,7 +451,7 @@ public class CalendarIntegrationTests
     }
 
     [Fact]
-    public async Task Calendar_RecurrenceStorageIsAdditiveAndUnreleasedSeriesAreNotAccessible()
+    public async Task Calendar_RecurrenceStorageIsAdditiveAndOrdinaryRoutesNeverAccessSeries()
     {
         using var root = new WebApplicationFactory<Program>();
         using var factory = CreateFactory(root);
@@ -523,8 +523,7 @@ public class CalendarIntegrationTests
                             2027, 5, 1, 0, 0, 0, TimeSpan.Zero))),
                     "ck_calendar_event_recurrence_duration");
 
-                // Only a fixture directly stores a series in this increment.
-                // API creation and expansion will be added in the next step.
+                // Exercise the storage constraints independently of the series API.
                 Assert.Equal(1, await query.ExecuteUpdateAsync(setters =>
                     setters.SetProperty(e => e.RecurrenceFrequency, "weekly")
                         .SetProperty(e => e.RecurrenceInterval, (int?)2)
@@ -540,8 +539,8 @@ public class CalendarIntegrationTests
                 Assert.True(CalendarRecurrenceEngine.IsValid(stored));
             }
 
-            // Before series endpoints exist, the ordinary paths must not
-            // accidentally read, mutate or expose the recurrence anchor.
+            // The ordinary paths must never read, mutate or expose a
+            // recurrence anchor; the new API requires explicit series actions.
             Assert.Equal(normal.Id, Assert.Single(await ListAsync(owner, url + Window)).Id);
             Assert.Equal(normal.Id, Assert.Single(await ListAsync(member, url + Window)).Id);
             await ExpectAsync(await owner.GetAsync(seriesUrl), HttpStatusCode.NotFound);
@@ -564,6 +563,376 @@ public class CalendarIntegrationTests
             Assert.Empty(await ListAsync(owner, url + Window + "&deleted=true"));
             await ExpectAsync(await SendAsync(owner, HttpMethod.Post, seriesUrl + "/restore",
                 new CalendarRevisionRequest(1)), HttpStatusCode.NotFound);
+        }
+        finally
+        {
+            await CleanupAsync(factory, fixture);
+        }
+    }
+
+    private static string CalendarBase(Guid household) => $"/api/households/{household}/calendar";
+    private const string MarchWindow = "?startsAtUtc=2027-03-01T06:00:00Z&endsAtUtc=2027-04-01T05:00:00Z"
+        + "&startDate=2027-03-01&endDateExclusive=2027-04-01";
+
+    private static CalendarSeriesRequest WeeklySeries() => new(
+        Timed() with { StartsAtUtc = "2027-03-07T15:00:00Z", EndsAtUtc = "2027-03-07T16:00:00Z",
+            Title = "Fictional repeating meeting", Color = "sage" },
+        new("weekly", 1, 3));
+
+    private static async Task<CalendarSeriesDto> SeriesBodyAsync(HttpResponseMessage response, HttpStatusCode status)
+    {
+        using (response)
+        {
+            Assert.Equal(status, response.StatusCode);
+            Assert.True(response.Headers.CacheControl?.NoStore == true);
+            var series = Assert.IsType<CalendarSeriesDto>(await response.Content.ReadFromJsonAsync<CalendarSeriesDto>());
+            if (status == HttpStatusCode.Created)
+                Assert.Equal(CalendarBase(series.Anchor.HouseholdId) + "/series/" + series.Anchor.Id,
+                    response.Headers.Location?.OriginalString);
+            return series;
+        }
+    }
+
+    private static async Task<CalendarDisplayItemDto[]> DisplayAsync(HttpClient client, string url)
+    {
+        using var response = await client.GetAsync(url);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore == true);
+        return Assert.IsType<CalendarDisplayItemDto[]>(await response.Content.ReadFromJsonAsync<CalendarDisplayItemDto[]>());
+    }
+
+    [Fact]
+    public async Task CalendarSeries_ExplicitWholeSeriesLifecycleAndStableOccurrenceProjection()
+    {
+        using var root = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(root);
+        using var owner = Client(factory);
+        using var member = Client(factory);
+        using var outsider = Client(factory);
+        using var anonymous = Client(factory);
+        var fixture = await SeedAsync(factory);
+        var calendar = CalendarBase(fixture.HouseholdId);
+        var seriesUrl = calendar + "/series";
+        var displayUrl = calendar + "/occurrences" + MarchWindow;
+        var eventsUrl = Base(fixture.HouseholdId);
+
+        try
+        {
+            await ExpectAsync(await anonymous.GetAsync(displayUrl), HttpStatusCode.Unauthorized);
+            await SignInAsync(owner, fixture.Owner.Email!);
+            await SignInAsync(member, fixture.Member.Email!);
+            await SignInAsync(outsider, fixture.Outsider.Email!);
+            await ExpectAsync(await outsider.GetAsync(displayUrl), HttpStatusCode.NotFound);
+            await ExpectAsync(await owner.GetAsync(calendar + "/occurrences"), HttpStatusCode.BadRequest);
+
+            var request = WeeklySeries();
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Post, seriesUrl, request, false), HttpStatusCode.BadRequest);
+            await ExpectAsync(await SendAsync(outsider, HttpMethod.Post, seriesUrl, request), HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Post, seriesUrl,
+                request with { Recurrence = null }), HttpStatusCode.BadRequest);
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Post, seriesUrl,
+                request with { Recurrence = new("weekly", 0, 3) }), HttpStatusCode.BadRequest);
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Post, seriesUrl,
+                request with { Recurrence = new("weekly", 1, 3, "2027-04-01") }), HttpStatusCode.BadRequest);
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Post, seriesUrl,
+                request with { Recurrence = new("weekly", 1, UntilDate: "2027-03-06") }), HttpStatusCode.BadRequest);
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Post, seriesUrl,
+                request with { Anchor = request.Anchor! with { ExpectedRevision = 1 } }), HttpStatusCode.BadRequest);
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Post, seriesUrl,
+                request with { Anchor = request.Anchor! with { EndsAtUtc = "2027-05-01T00:00:00Z" } }),
+                HttpStatusCode.BadRequest);
+            Assert.Empty(await DisplayAsync(owner, displayUrl));
+
+            var normal = await BodyAsync(await SendAsync(member, HttpMethod.Post, eventsUrl, Timed()),
+                HttpStatusCode.Created);
+            var created = await SeriesBodyAsync(await SendAsync(owner, HttpMethod.Post, seriesUrl, request),
+                HttpStatusCode.Created);
+            var anchor = created.Anchor;
+            var target = seriesUrl + "/" + anchor.Id;
+            Assert.Equal(fixture.Owner.Id, anchor.CreatedByUserId);
+            Assert.Equal(1L, anchor.Revision);
+            Assert.Equal("weekly", created.Recurrence.Frequency);
+            Assert.Equal(3, created.Recurrence.Count);
+            Assert.Equal("shared", anchor.Visibility);
+            Assert.Equal("sage", anchor.Color);
+            Assert.Equal(created, await SeriesBodyAsync(await member.GetAsync(target), HttpStatusCode.OK));
+
+            var displayed = await DisplayAsync(member, displayUrl);
+            var ordinary = Assert.Single(displayed, e => e.Anchor.Id == normal.Id);
+            Assert.Equal($"event:{normal.Id:D}", ordinary.Key);
+            Assert.Null(ordinary.Recurrence);
+            Assert.Null(ordinary.OriginalStartDate);
+            var repeating = displayed.Where(e => e.Anchor.Id == anchor.Id).ToArray();
+            Assert.Equal(new[] { new DateOnly(2027, 3, 7), new DateOnly(2027, 3, 14), new DateOnly(2027, 3, 21) },
+                repeating.Select(e => e.OriginalStartDate!.Value).ToArray());
+            Assert.Equal(new[] {
+                new DateTimeOffset(2027, 3, 7, 15, 0, 0, TimeSpan.Zero),
+                new DateTimeOffset(2027, 3, 14, 14, 0, 0, TimeSpan.Zero),
+                new DateTimeOffset(2027, 3, 21, 14, 0, 0, TimeSpan.Zero) },
+                repeating.Select(e => e.StartsAtUtc!.Value).ToArray());
+            Assert.All(repeating, occurrence =>
+            {
+                Assert.Equal(anchor, occurrence.Anchor);
+                Assert.Equal(created.Recurrence, occurrence.Recurrence);
+                Assert.Equal(TimeSpan.FromHours(1), occurrence.EndsAtUtc - occurrence.StartsAtUtc);
+                Assert.StartsWith($"series:{anchor.Id:D}:", occurrence.Key);
+            });
+            var day = await DisplayAsync(member, calendar + "/occurrences" + Window);
+            Assert.Equal(repeating[1].Key, Assert.Single(day, e => e.Anchor.Id == anchor.Id).Key);
+            Assert.Equal(normal.Id, Assert.Single(await ListAsync(member, eventsUrl + MarchWindow)).Id);
+            await ExpectAsync(await member.GetAsync(eventsUrl + "/" + anchor.Id), HttpStatusCode.NotFound);
+            await ExpectAsync(await member.GetAsync(seriesUrl + "/" + normal.Id), HttpStatusCode.NotFound);
+            await ExpectAsync(await outsider.GetAsync(target), HttpStatusCode.NotFound);
+            await ExpectAsync(await outsider.GetAsync(CalendarBase(fixture.OtherHouseholdId) + "/series/" + anchor.Id),
+                HttpStatusCode.NotFound);
+
+            var update = request with { Anchor = request.Anchor! with
+                { ExpectedRevision = 1, Title = "Updated whole series", Color = "rose" },
+                Recurrence = new("weekly", 2, 3) };
+            await ExpectAsync(await SendAsync(member, HttpMethod.Put, target, update, false), HttpStatusCode.BadRequest);
+            await ExpectAsync(await SendAsync(member, HttpMethod.Put, target,
+                update with { Anchor = update.Anchor! with { Visibility = "private" } }), HttpStatusCode.Forbidden);
+            await ExpectAsync(await SendAsync(member, HttpMethod.Put, target,
+                update with { Recurrence = new("invalid", 1) }), HttpStatusCode.BadRequest);
+            await ExpectAsync(await SendAsync(member, HttpMethod.Put, eventsUrl + "/" + anchor.Id, update.Anchor!),
+                HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(member, HttpMethod.Put, seriesUrl + "/" + normal.Id, update),
+                HttpStatusCode.NotFound);
+            var edited = await SeriesBodyAsync(await SendAsync(member, HttpMethod.Put, target, update), HttpStatusCode.OK);
+            Assert.Equal(2L, edited.Anchor.Revision);
+            Assert.Equal(fixture.Owner.Id, edited.Anchor.CreatedByUserId);
+            Assert.Equal("shared", edited.Anchor.Visibility);
+            Assert.Equal("rose", edited.Anchor.Color);
+            Assert.Equal(2, edited.Recurrence.Interval);
+            Assert.Equal(new[] { new DateOnly(2027, 3, 7), new DateOnly(2027, 3, 21) },
+                (await DisplayAsync(owner, displayUrl)).Where(e => e.Anchor.Id == anchor.Id)
+                    .Select(e => e.OriginalStartDate!.Value).ToArray());
+            await ExpectAsync(await SendAsync(member, HttpMethod.Put, target, update), HttpStatusCode.Conflict);
+            await ExpectAsync(await SendAsync(member, HttpMethod.Post, target + "/delete",
+                new CalendarRevisionRequest(1)), HttpStatusCode.Conflict);
+            await ExpectAsync(await SendAsync(member, HttpMethod.Post, target + "/delete",
+                new CalendarRevisionRequest(2), false), HttpStatusCode.BadRequest);
+            await ExpectAsync(await SendAsync(member, HttpMethod.Post, eventsUrl + "/" + anchor.Id + "/delete",
+                new CalendarRevisionRequest(2)), HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(member, HttpMethod.Post, seriesUrl + "/" + normal.Id + "/delete",
+                new CalendarRevisionRequest(1)), HttpStatusCode.NotFound);
+
+            var deleted = await SeriesBodyAsync(await SendAsync(member, HttpMethod.Post, target + "/delete",
+                new CalendarRevisionRequest(2)), HttpStatusCode.OK);
+            Assert.Equal(3L, deleted.Anchor.Revision);
+            Assert.NotNull(deleted.Anchor.DeletedAtUtc);
+            Assert.Equal(edited.Recurrence, deleted.Recurrence);
+            await ExpectAsync(await owner.GetAsync(target), HttpStatusCode.NotFound);
+            Assert.Equal(normal.Id, Assert.Single(await DisplayAsync(member, displayUrl)).Anchor.Id);
+            var recovery = Assert.Single(await DisplayAsync(owner, displayUrl + "&deleted=true"));
+            Assert.Equal($"deleted-series:{anchor.Id:D}", recovery.Key);
+            Assert.Equal(deleted.Anchor, recovery.Anchor);
+            Assert.Equal(edited.Recurrence, recovery.Recurrence);
+            Assert.Equal(new DateOnly(2027, 3, 7), recovery.OriginalStartDate);
+            Assert.Empty(await ListAsync(owner, eventsUrl + MarchWindow + "&deleted=true"));
+
+            await ExpectAsync(await SendAsync(outsider, HttpMethod.Post, target + "/restore",
+                new CalendarRevisionRequest(3)), HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Post, target + "/restore",
+                new CalendarRevisionRequest(2)), HttpStatusCode.Conflict);
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Post, target + "/restore",
+                new CalendarRevisionRequest(3), false), HttpStatusCode.BadRequest);
+            var restored = await SeriesBodyAsync(await SendAsync(owner, HttpMethod.Post, target + "/restore",
+                new CalendarRevisionRequest(3)), HttpStatusCode.OK);
+            Assert.Equal(4L, restored.Anchor.Revision);
+            Assert.Null(restored.Anchor.DeletedAtUtc);
+            Assert.Equal(edited.Recurrence, restored.Recurrence);
+            Assert.Equal("rose", restored.Anchor.Color);
+            Assert.Empty(await DisplayAsync(member, displayUrl + "&deleted=true"));
+            Assert.Contains(await DisplayAsync(member, displayUrl), e => e.Anchor.Id == anchor.Id);
+        }
+        finally
+        {
+            await CleanupAsync(factory, fixture);
+        }
+    }
+
+    [Fact]
+    public async Task CalendarSeries_PrivateSeriesNeverLeakThroughProjectionOrRecovery()
+    {
+        using var root = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(root);
+        using var owner = Client(factory);
+        using var member = Client(factory);
+        var fixture = await SeedAsync(factory);
+        var calendar = CalendarBase(fixture.HouseholdId);
+        var url = calendar + "/series";
+        var display = calendar + "/occurrences" + MarchWindow;
+
+        try
+        {
+            await SignInAsync(owner, fixture.Owner.Email!);
+            await SignInAsync(member, fixture.Member.Email!);
+            var request = new CalendarSeriesRequest(new CalendarEventRequest(
+                "Fictional private series", null, null, true, null, null, null,
+                "2027-03-13", "2027-03-15", null, Color: "rose", Visibility: "private"),
+                new("daily", 1, 3));
+            var created = await SeriesBodyAsync(await SendAsync(member, HttpMethod.Post, url, request),
+                HttpStatusCode.Created);
+            var target = url + "/" + created.Anchor.Id;
+            Assert.Equal("private", created.Anchor.Visibility);
+            Assert.Equal(fixture.Member.Id, created.Anchor.CreatedByUserId);
+            Assert.Empty(await DisplayAsync(owner, display));
+            Assert.Equal(new[] { new DateOnly(2027, 3, 13), new DateOnly(2027, 3, 14), new DateOnly(2027, 3, 15) },
+                (await DisplayAsync(member, display)).Select(e => e.OriginalStartDate!.Value).ToArray());
+
+            var edit = request with { Anchor = request.Anchor! with
+                { Title = "Private renamed series", Visibility = null, ExpectedRevision = 1 } };
+            await ExpectAsync(await owner.GetAsync(target), HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Put, target,
+                edit with { Anchor = edit.Anchor! with { Visibility = "shared" } }), HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Put, target,
+                edit with { Anchor = edit.Anchor! with { ExpectedRevision = 999 } }), HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Post, target + "/delete",
+                new CalendarRevisionRequest(1)), HttpStatusCode.NotFound);
+
+            var changed = await SeriesBodyAsync(await SendAsync(member, HttpMethod.Put, target, edit),
+                HttpStatusCode.OK);
+            Assert.Equal("private", changed.Anchor.Visibility);
+            Assert.Equal(2L, changed.Anchor.Revision);
+            Assert.Empty(await DisplayAsync(owner, display));
+
+            var deleted = await SeriesBodyAsync(await SendAsync(member, HttpMethod.Post, target + "/delete",
+                new CalendarRevisionRequest(2)), HttpStatusCode.OK);
+            Assert.Equal(3L, deleted.Anchor.Revision);
+            Assert.Empty(await DisplayAsync(owner, display + "&deleted=true"));
+            Assert.Equal("private", Assert.Single(await DisplayAsync(member, display + "&deleted=true")).Anchor.Visibility);
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Post, target + "/restore",
+                new CalendarRevisionRequest(3)), HttpStatusCode.NotFound);
+            var restored = await SeriesBodyAsync(await SendAsync(member, HttpMethod.Post, target + "/restore",
+                new CalendarRevisionRequest(3)), HttpStatusCode.OK);
+            Assert.Equal("private", restored.Anchor.Visibility);
+            Assert.Equal("rose", restored.Anchor.Color);
+            Assert.Empty(await DisplayAsync(owner, display));
+            var published = await SeriesBodyAsync(await SendAsync(member, HttpMethod.Put, target,
+                edit with { Anchor = edit.Anchor! with { ExpectedRevision = 4, Visibility = "shared" } }),
+                HttpStatusCode.OK);
+            Assert.Equal("shared", published.Anchor.Visibility);
+            Assert.Equal(3, (await DisplayAsync(owner, display)).Length);
+            var hidden = await SeriesBodyAsync(await SendAsync(member, HttpMethod.Put, target,
+                edit with { Anchor = edit.Anchor! with { ExpectedRevision = 5, Visibility = "private" } }),
+                HttpStatusCode.OK);
+            Assert.Equal("private", hidden.Anchor.Visibility);
+            Assert.Empty(await DisplayAsync(owner, display));
+
+            await using (var scope = factory.Services.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+                var membership = await db.HouseholdMemberships.SingleAsync(m =>
+                    m.HouseholdId == fixture.HouseholdId && m.UserId == fixture.Member.Id);
+                membership.Status = MembershipStatus.Revoked;
+                await db.SaveChangesAsync();
+            }
+            await ExpectAsync(await member.GetAsync(display), HttpStatusCode.NotFound);
+            await ExpectAsync(await member.GetAsync(target), HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(member, HttpMethod.Post, target + "/delete",
+                new CalendarRevisionRequest(6)), HttpStatusCode.NotFound);
+        }
+        finally
+        {
+            await CleanupAsync(factory, fixture);
+        }
+    }
+
+    [Fact]
+    public async Task CalendarOccurrenceList_IncludesFinalOccurrenceWhileItsSpanOverlaps()
+    {
+        using var root = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(root);
+        using var owner = Client(factory);
+        var fixture = await SeedAsync(factory);
+        var calendar = CalendarBase(fixture.HouseholdId);
+        var display = calendar + "/occurrences";
+
+        try
+        {
+            await SignInAsync(owner, fixture.Owner.Email!);
+            var allDay = await SeriesBodyAsync(await SendAsync(owner, HttpMethod.Post, calendar + "/series",
+                new CalendarSeriesRequest(new CalendarEventRequest(
+                    "Fictional multi-day series", null, null, true, null, null, null,
+                    "2027-02-12", "2027-03-15", null),
+                    new("weekly", 1, UntilDate: "2027-02-12"))), HttpStatusCode.Created);
+            // March 13 at 23:00 in Chicago is March 14 in UTC. UNTIL is the
+            // original local start date, not the UTC date of the occurrence.
+            var timed = await SeriesBodyAsync(await SendAsync(owner, HttpMethod.Post, calendar + "/series",
+                new CalendarSeriesRequest(Timed() with
+                {
+                    StartsAtUtc = "2027-03-14T05:00:00Z",
+                    EndsAtUtc = "2027-03-14T08:00:00Z"
+                }, new("daily", 1, UntilDate: "2027-03-13"))), HttpStatusCode.Created);
+
+            var overlapping = await DisplayAsync(owner, display + Window);
+            Assert.Equal(2, overlapping.Length);
+            Assert.Equal(new DateOnly(2027, 2, 12),
+                Assert.Single(overlapping, e => e.Anchor.Id == allDay.Anchor.Id).OriginalStartDate);
+            Assert.Equal(new DateOnly(2027, 3, 13),
+                Assert.Single(overlapping, e => e.Anchor.Id == timed.Anchor.Id).OriginalStartDate);
+
+            Assert.Empty(await DisplayAsync(owner, display
+                + "?startsAtUtc=2027-03-15T05:00:00Z&endsAtUtc=2027-03-16T05:00:00Z"
+                + "&startDate=2027-03-15&endDateExclusive=2027-03-16"));
+        }
+        finally
+        {
+            await CleanupAsync(factory, fixture);
+        }
+    }
+
+    [Fact]
+    public async Task CalendarOccurrenceList_CombinedLimitIsAppliedAfterPrivacyFiltering()
+    {
+        using var root = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(root);
+        using var owner = Client(factory);
+        using var member = Client(factory);
+        var fixture = await SeedAsync(factory);
+        var display = CalendarBase(fixture.HouseholdId) + "/occurrences"
+            + "?startsAtUtc=2027-01-01T00:00:00Z&endsAtUtc=2027-04-04T00:00:00Z"
+            + "&startDate=2027-01-01&endDateExclusive=2027-04-04";
+
+        CalendarEvent Record(bool repeating, Guid creator, string visibility = "shared") => new()
+        {
+            HouseholdId = fixture.HouseholdId, CreatedByUserId = creator,
+            Title = "Fictional limit fixture", IsAllDay = true,
+            StartDate = new DateOnly(2027, 1, 1), EndDateExclusive = new DateOnly(2027, 1, 2),
+            Visibility = visibility, RecurrenceFrequency = repeating ? "daily" : null,
+            RecurrenceInterval = repeating ? 1 : null,
+            CreatedAtUtc = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero),
+            UpdatedAtUtc = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero)
+        };
+
+        try
+        {
+            await SignInAsync(owner, fixture.Owner.Email!);
+            await SignInAsync(member, fixture.Member.Email!);
+            await using (var scope = factory.Services.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+                db.CalendarEvents.AddRange(Enumerable.Range(0, 5).Select(_ => Record(true, fixture.Owner.Id)));
+                db.CalendarEvents.AddRange(Enumerable.Range(0, 35).Select(_ => Record(false, fixture.Owner.Id)));
+                // 5 * 93 + 35 = 500 visible records for owner. The additional
+                // private series must not influence even limit errors for owner.
+                db.CalendarEvents.Add(Record(true, fixture.Member.Id, "private"));
+                await db.SaveChangesAsync();
+            }
+            var exact = await DisplayAsync(owner, display);
+            Assert.Equal(500, exact.Length);
+            Assert.Equal(500, exact.Select(e => e.Key).Distinct().Count());
+            Assert.DoesNotContain(exact, e => e.Anchor.CreatedByUserId == fixture.Member.Id);
+            await ExpectAsync(await member.GetAsync(display), HttpStatusCode.UnprocessableEntity);
+
+            await using (var scope = factory.Services.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+                db.CalendarEvents.Add(Record(false, fixture.Owner.Id));
+                await db.SaveChangesAsync();
+            }
+            await ExpectAsync(await owner.GetAsync(display), HttpStatusCode.UnprocessableEntity);
         }
         finally
         {
