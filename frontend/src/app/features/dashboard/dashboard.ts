@@ -98,6 +98,12 @@ export class Dashboard {
     this.selection.saveSelection(this.userId, id);
   }
 
+  protected openCalendar(): void {
+    if (!this.busy() && this.loaded() && this.selectedHousehold()) {
+      void this.router.navigateByUrl('/calendar');
+    }
+  }
+
   protected manageHouseholds(): void {
     if (!this.busy()) {
       void this.router.navigateByUrl('/households');

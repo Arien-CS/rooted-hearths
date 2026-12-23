@@ -34,9 +34,10 @@ readiness. Complete security and verification alongside features.
 - [ ] Independent user arrangements, defaults, reset and migration paths
 ### 5. Everyday features
 - [x] Calendar storage foundation: household-bound timed/all-day events, time-zone metadata, revision and soft deletion
-- [ ] Calendar API: household authorization, validation, list/create/edit/delete/restore — current increment
+- [x] Calendar API: household authorization, validation, list/create/edit/delete/restore
 - [ ] Calendar append-only mutation audit and retention
-- [ ] Calendar UI: monthly and agenda views, day/week views, device time zone, dashboard shortcut, accessible source colors
+- [ ] Calendar UI: monthly and agenda views, device time zone, dashboard shortcut — current increment
+- [ ] Event creation/edit/delete/restore controls, day/week views and accessible source colors
 - [ ] Recurrence, personal/shared visibility, ICS import/export and real-time synchronization
 - [ ] Grocery lists: multiple personal/shared lists, items, quantities, completion and restoration
 - [ ] Tasks: assignment, due dates, recurrence, completion, restoration

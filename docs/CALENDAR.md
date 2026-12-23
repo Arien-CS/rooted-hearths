@@ -5,7 +5,7 @@
 The initial calendar is household-shared, with a separate event ID for each
 record. Personal visibility, recurrence, source metadata, colors and external
 calendar subscriptions will be implemented explicitly in later increments.
-The calendar API is implemented; the user interface will follow.
+The calendar API is implemented. The first frontend increment adds read-only monthly and agenda views; event editing controls follow.
 
 - A timed event stores UTC start/end instants and its original IANA time-zone
   identifier. The API rejects unknown zones and normalizes incoming instants
@@ -88,3 +88,26 @@ and a fixed-window IP rate limit (120 requests/minute).
 Creation/deletion provenance, timestamps and revisions are stored. Full
 append-only event mutation auditing, recurrence, external source metadata,
 retention, pagination and SignalR subscriptions remain separate work.
+
+
+## Calendar frontend
+
+The guarded Calendar page is opened from the dashboard for an accessible
+household. It revalidates the authenticated account and household list before
+using the account-scoped remembered selection. Household switching remains
+on Manage households. Server authorization is always authoritative.
+
+The month grid displays the visible month with selectable days, a daily list
+of overlapping events, and a separate agenda view listing each event once.
+Date ranges are generated from device-local month boundaries (not a fixed
+number of UTC hours). Date-only events use civil date keys; timed events
+overlap local day boundaries and display in the device's time zone. Refresh
+rechecks access, clears stale data and recomputes the current zone. A denied
+request clears the selection and private calendar content. A failed list is
+not displayed as an empty calendar.
+
+The frontend service exposes create/edit/delete/restore operations with CSRF
+refresh and revision parameters in preparation for the next increment. No
+mutation controls are exposed in this first read-only page. The responsive
+grid and agenda use existing theme tokens; on narrow screens day counts are
+shown instead of truncated titles, with event details below the grid.

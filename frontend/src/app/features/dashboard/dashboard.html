@@ -45,6 +45,8 @@
         <h4>{{ household.name }}</h4>
         <p>{{ household.role }}</p>
       </div>
+      <button type="button" class="calendar-shortcut"
+        [disabled]="busy()" (click)="openCalendar()">Calendar</button>
     } @else {
       <p>You don't belong to any households yet.</p>
     }

@@ -209,4 +209,16 @@ describe('Dashboard', () => {
       .toContain(firstHousehold.name);
     expect(fixture.nativeElement.textContent).toContain('Unable to complete the request.');
   });
+  it('opens the calendar for the active household', () => {
+    render();
+    click('.calendar-shortcut');
+    expect(navigateByUrl).toHaveBeenCalledWith('/calendar');
+  });
+
+  it('hides the calendar shortcut without an accessible household', () => {
+    getHouseholds.mockReturnValue(of([]));
+    render();
+    expect(fixture.nativeElement.querySelector('.calendar-shortcut')).toBeNull();
+  });
+
 });
