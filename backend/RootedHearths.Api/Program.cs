@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using RootedHearths.Api.Calendar;
 using RootedHearths.Api.Data;
 using RootedHearths.Api.Identity;
 using RootedHearths.Api.Households;
@@ -34,6 +35,7 @@ builder.Services.AddRootedHearthsIdentity(
     builder.Environment.IsDevelopment());
 
 builder.Services.AddScoped<HouseholdService>();
+builder.Services.AddScoped<CalendarService>();
 builder.Services.AddScoped<HouseholdInvitationService>();
 builder.Services.AddSingleton<TimeProvider>(TimeProvider.System);
 builder.Services.AddScoped<InvitationRegistrationService>();
@@ -74,6 +76,18 @@ builder.Services.AddRateLimiter(options =>
             }));
 
     options.AddPolicy(
+        CalendarEndpoints.RateLimitPolicy,
+        context => RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 120,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+
+    options.AddPolicy(
         RegistrationEndpoints.RateLimitPolicy,
         context => RateLimitPartition.GetFixedWindowLimiter(
             context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -107,14 +121,15 @@ if (isSetupCommand)
 app.UseRouting();
 
 // Include early authorization, invalid-body and throttling responses in
-// the no-store policy; enforce small enrollment and acceptance requests.
+// the no-store policy; bound enrollment, acceptance and calendar request bodies.
 app.Use(async (context, next) =>
 {
-    if (context.Request.Path.StartsWithSegments(RegistrationEndpoints.Prefix)
+    var isCalendar = context.GetEndpoint()?.Metadata.GetMetadata<CalendarEndpointMarker>() is not null;
+    if (isCalendar || context.Request.Path.StartsWithSegments(RegistrationEndpoints.Prefix)
         || context.Request.Path.StartsWithSegments("/api/household-invitations/accept"))
     {
         context.Response.Headers.CacheControl = "no-store";
-        const long maximumBodyBytes = 8192;
+        long maximumBodyBytes = isCalendar ? 32768 : 8192;
         if (context.Request.ContentLength > maximumBodyBytes)
         {
             context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
@@ -157,6 +172,7 @@ app.MapGet("/api/auth/session", (HttpContext context) =>
 
 app.MapRootedHearthsAuth();
 app.MapRootedHearthsHouseholds();
+app.MapRootedHearthsCalendar();
 app.MapRootedHearthsHouseholdInvitations();
 app.MapRootedHearthsRegistration();
 app.Run();

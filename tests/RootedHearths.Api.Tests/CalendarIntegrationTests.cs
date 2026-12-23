@@ -1,0 +1,266 @@
+using System.Net;
+using System.Net.Http.Json;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+using RootedHearths.Api.Calendar;
+using RootedHearths.Api.Data;
+using RootedHearths.Api.Households;
+using RootedHearths.Api.Identity;
+using Xunit;
+
+namespace RootedHearths.Api.Tests;
+
+[Collection("PostgreSQL integration")]
+public class CalendarIntegrationTests
+{
+    private const string TestPassword = "FictionalCalendarPassword-2026";
+
+    private static WebApplicationFactory<Program> CreateFactory(WebApplicationFactory<Program> factory)
+    {
+        var connectionString = Environment.GetEnvironmentVariable("ROOTED_HEARTHS_TEST_CONNECTION")
+            ?? throw new InvalidOperationException("Test database connection is missing.");
+        var connection = new NpgsqlConnectionStringBuilder(connectionString);
+        if (connection.Database != "rooted_hearths_test"
+            || connection.Username != "rooted_hearths_test_app"
+            || connection.Host is not ("localhost" or "127.0.0.1" or "::1"))
+            throw new InvalidOperationException("Calendar tests require the isolated test database.");
+
+        return factory.WithWebHostBuilder(builder => builder.ConfigureAppConfiguration(
+            (_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:RootedHearths"] = connectionString
+            })));
+    }
+
+    private static HttpClient Client(WebApplicationFactory<Program> factory) =>
+        factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false, HandleCookies = true
+        });
+
+    private static async Task<string> CsrfAsync(HttpClient client)
+    {
+        using var response = await client.GetAsync("/api/auth/csrf");
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        var cookie = response.Headers.GetValues("Set-Cookie").Single(value => value.StartsWith("XSRF-TOKEN="));
+        return Uri.UnescapeDataString(cookie.Split(';')[0]["XSRF-TOKEN=".Length..]);
+    }
+
+    private static async Task<HttpResponseMessage> SendAsync(
+        HttpClient client, HttpMethod method, string url, object body, bool csrf = true)
+    {
+        using var request = new HttpRequestMessage(method, url) { Content = JsonContent.Create(body) };
+        if (csrf) request.Headers.Add("X-XSRF-TOKEN", await CsrfAsync(client));
+        return await client.SendAsync(request);
+    }
+
+    private static async Task SignInAsync(HttpClient client, string email)
+    {
+        using var response = await SendAsync(client, HttpMethod.Post, "/api/auth/login",
+            new { Email = email, Password = TestPassword });
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+    }
+
+    private sealed record Fixture(Guid HouseholdId, Guid OtherHouseholdId,
+        ApplicationUser Owner, ApplicationUser Member, ApplicationUser Outsider);
+
+    private static async Task<Fixture> SeedAsync(WebApplicationFactory<Program> factory)
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+        await db.Database.MigrateAsync();
+        var manager = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+
+        async Task<ApplicationUser> UserAsync()
+        {
+            var email = $"calendar-{Guid.NewGuid():N}@example.test";
+            var user = new ApplicationUser
+            {
+                Id = Guid.NewGuid(), UserName = email, Email = email,
+                EmailConfirmed = true, DisplayName = "Fictional calendar test user"
+            };
+            Assert.True((await manager.CreateAsync(user, TestPassword)).Succeeded);
+            return user;
+        }
+
+        var owner = await UserAsync();
+        var member = await UserAsync();
+        var outsider = await UserAsync();
+        var home = new Household { Name = "Fictional calendar household" };
+        var other = new Household { Name = "Fictional other household" };
+        db.Households.AddRange(home, other);
+        db.HouseholdMemberships.AddRange(
+            new HouseholdMembership { HouseholdId = home.Id, UserId = owner.Id, Role = HouseholdRole.Owner, Status = MembershipStatus.Active },
+            new HouseholdMembership { HouseholdId = home.Id, UserId = member.Id, Role = HouseholdRole.Member, Status = MembershipStatus.Active },
+            new HouseholdMembership { HouseholdId = other.Id, UserId = outsider.Id, Role = HouseholdRole.Owner, Status = MembershipStatus.Active });
+        await db.SaveChangesAsync();
+        return new(home.Id, other.Id, owner, member, outsider);
+    }
+
+    private static async Task CleanupAsync(WebApplicationFactory<Program> factory, Fixture fixture)
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+        var households = new[] { fixture.HouseholdId, fixture.OtherHouseholdId };
+        var users = new[] { fixture.Owner.Id, fixture.Member.Id, fixture.Outsider.Id };
+        await db.CalendarEvents.Where(e => households.Contains(e.HouseholdId)).ExecuteDeleteAsync();
+        await db.HouseholdMemberships.Where(m => households.Contains(m.HouseholdId)).ExecuteDeleteAsync();
+        await db.Households.Where(h => households.Contains(h.Id)).ExecuteDeleteAsync();
+        await db.Users.Where(u => users.Contains(u.Id)).ExecuteDeleteAsync();
+    }
+
+    private static Task ExpectAsync(HttpResponseMessage response, HttpStatusCode status)
+    {
+        using (response)
+        {
+            Assert.Equal(status, response.StatusCode);
+            Assert.True(response.Headers.CacheControl?.NoStore == true);
+        }
+        return Task.CompletedTask;
+    }
+
+    private static string Base(Guid household) => $"/api/households/{household}/calendar/events";
+    private const string Window = "?startsAtUtc=2027-03-14T06:00:00Z&endsAtUtc=2027-03-15T05:00:00Z"
+        + "&startDate=2027-03-14&endDateExclusive=2027-03-15";
+
+    private static CalendarEventRequest Timed() => new("Fictional meeting", null, null, false,
+        "2027-03-14T05:00:00Z", "2027-03-14T08:00:00Z", "America/Chicago", null, null, null);
+
+    private static async Task<CalendarEventDto> BodyAsync(HttpResponseMessage response, HttpStatusCode status)
+    {
+        using (response)
+        {
+            Assert.Equal(status, response.StatusCode);
+            Assert.True(response.Headers.CacheControl?.NoStore == true);
+            return Assert.IsType<CalendarEventDto>(await response.Content.ReadFromJsonAsync<CalendarEventDto>());
+        }
+    }
+
+    private static async Task<CalendarEventDto[]> ListAsync(HttpClient client, string url)
+    {
+        using var response = await client.GetAsync(url);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore == true);
+        return Assert.IsType<CalendarEventDto[]>(await response.Content.ReadFromJsonAsync<CalendarEventDto[]>());
+    }
+
+    [Fact]
+    public async Task Calendar_SharedLifecycleRequiresActiveMembershipCsrfAndMatchingRevision()
+    {
+        using var root = new WebApplicationFactory<Program>();
+        using var factory = CreateFactory(root);
+        using var owner = Client(factory);
+        using var member = Client(factory);
+        using var outsider = Client(factory);
+        using var anonymous = Client(factory);
+        var fixture = await SeedAsync(factory);
+        var url = Base(fixture.HouseholdId);
+        var otherUrl = Base(fixture.OtherHouseholdId);
+
+        try
+        {
+            await ExpectAsync(await anonymous.GetAsync(url + Window), HttpStatusCode.Unauthorized);
+            await SignInAsync(owner, fixture.Owner.Email!);
+            await SignInAsync(member, fixture.Member.Email!);
+            await SignInAsync(outsider, fixture.Outsider.Email!);
+            await ExpectAsync(await outsider.GetAsync(url + Window), HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(outsider, HttpMethod.Post, url, Timed()), HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(member, HttpMethod.Post, url, Timed(), false), HttpStatusCode.BadRequest);
+            await ExpectAsync(await SendAsync(member, HttpMethod.Post, url,
+                Timed() with { TimeZoneId = "Not/AZone" }), HttpStatusCode.BadRequest);
+            await ExpectAsync(await member.GetAsync(url), HttpStatusCode.BadRequest);
+
+            var timed = await BodyAsync(await SendAsync(member, HttpMethod.Post, url, Timed()), HttpStatusCode.Created);
+            Assert.Equal(fixture.Member.Id, timed.CreatedByUserId);
+            Assert.Equal(fixture.HouseholdId, timed.HouseholdId);
+            Assert.Equal(1L, timed.Revision);
+            var eventUrl = url + "/" + timed.Id;
+
+            var allDay = await BodyAsync(await SendAsync(owner, HttpMethod.Post, url,
+                new CalendarEventRequest("Fictional all-day", null, null, true, null, null, null,
+                    "2027-03-14", "2027-03-15", null)), HttpStatusCode.Created);
+            var boundary = await BodyAsync(await SendAsync(owner, HttpMethod.Post, url,
+                Timed() with { StartsAtUtc = "2027-03-15T05:00:00Z", EndsAtUtc = "2027-03-15T06:00:00Z" }),
+                HttpStatusCode.Created);
+            var visible = await ListAsync(owner, url + Window);
+            Assert.Contains(visible, e => e.Id == timed.Id);
+            Assert.Contains(visible, e => e.Id == allDay.Id);
+            Assert.DoesNotContain(visible, e => e.Id == boundary.Id);
+
+            await ExpectAsync(await outsider.GetAsync(eventUrl), HttpStatusCode.NotFound);
+            await ExpectAsync(await outsider.GetAsync(otherUrl + "/" + timed.Id), HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(outsider, HttpMethod.Put, otherUrl + "/" + timed.Id,
+                Timed() with { ExpectedRevision = 1 }), HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(outsider, HttpMethod.Post, eventUrl + "/delete",
+                new CalendarRevisionRequest(1)), HttpStatusCode.NotFound);
+
+            // Shared records are editable by any active member; no ownership escalation.
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Put, eventUrl,
+                Timed() with { ExpectedRevision = 1 }, false), HttpStatusCode.BadRequest);
+            await ExpectAsync(await SendAsync(member, HttpMethod.Post, eventUrl + "/delete",
+                new CalendarRevisionRequest(1), false), HttpStatusCode.BadRequest);
+            var edited = await BodyAsync(await SendAsync(owner, HttpMethod.Put, eventUrl,
+                Timed() with { Title = "Updated meeting", ExpectedRevision = 1 }), HttpStatusCode.OK);
+            Assert.Equal(2L, edited.Revision);
+            Assert.Equal(fixture.Member.Id, edited.CreatedByUserId);
+            await ExpectAsync(await SendAsync(member, HttpMethod.Put, eventUrl,
+                Timed() with { ExpectedRevision = 1 }), HttpStatusCode.Conflict);
+            await ExpectAsync(await SendAsync(member, HttpMethod.Post, eventUrl + "/delete",
+                new CalendarRevisionRequest(1)), HttpStatusCode.Conflict);
+            var deleted = await BodyAsync(await SendAsync(member, HttpMethod.Post, eventUrl + "/delete",
+                new CalendarRevisionRequest(2)), HttpStatusCode.OK);
+            Assert.NotNull(deleted.DeletedAtUtc);
+            Assert.Equal(3L, deleted.Revision);
+            await ExpectAsync(await owner.GetAsync(eventUrl), HttpStatusCode.NotFound);
+            Assert.DoesNotContain(await ListAsync(owner, url + Window), e => e.Id == timed.Id);
+            Assert.Contains(await ListAsync(owner, url + Window + "&deleted=true"), e => e.Id == timed.Id);
+            await ExpectAsync(await SendAsync(outsider, HttpMethod.Post, eventUrl + "/restore",
+                new CalendarRevisionRequest(3)), HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Post, eventUrl + "/restore",
+                new CalendarRevisionRequest(2)), HttpStatusCode.Conflict);
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Post, eventUrl + "/restore",
+                new CalendarRevisionRequest(3), false), HttpStatusCode.BadRequest);
+            var restored = await BodyAsync(await SendAsync(owner, HttpMethod.Post, eventUrl + "/restore",
+                new CalendarRevisionRequest(3)), HttpStatusCode.OK);
+            Assert.Equal(4L, restored.Revision);
+            Assert.Null(restored.DeletedAtUtc);
+            Assert.Equal("Updated meeting", restored.Title);
+
+            // Keep the authenticated cookie; changing the membership must still deny access.
+            await using (var scope = factory.Services.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+                var membership = await db.HouseholdMemberships.SingleAsync(m =>
+                    m.HouseholdId == fixture.HouseholdId && m.UserId == fixture.Member.Id);
+                membership.Status = MembershipStatus.Revoked;
+                await db.SaveChangesAsync();
+            }
+            await ExpectAsync(await member.GetAsync(url + Window), HttpStatusCode.NotFound);
+            await ExpectAsync(await member.GetAsync(eventUrl), HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(member, HttpMethod.Put, eventUrl,
+                Timed() with { ExpectedRevision = 4 }), HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(member, HttpMethod.Post, url, Timed()), HttpStatusCode.NotFound);
+
+            await using (var scope = factory.Services.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<RootedHearthsDbContext>();
+                var household = await db.Households.SingleAsync(h => h.Id == fixture.HouseholdId);
+                household.DeletedAtUtc = DateTimeOffset.UtcNow;
+                household.DeletedByUserId = fixture.Owner.Id;
+                await db.SaveChangesAsync();
+            }
+            await ExpectAsync(await owner.GetAsync(url + Window), HttpStatusCode.NotFound);
+            await ExpectAsync(await SendAsync(owner, HttpMethod.Post, eventUrl + "/delete",
+                new CalendarRevisionRequest(4)), HttpStatusCode.NotFound);
+        }
+        finally
+        {
+            await CleanupAsync(factory, fixture);
+        }
+    }
+}

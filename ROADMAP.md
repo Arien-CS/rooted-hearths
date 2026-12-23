@@ -26,15 +26,16 @@ readiness. Complete security and verification alongside features.
 - [ ] Generalize personal/shared record authorization, rate limiting and audit coverage
 ### 3. Shared infrastructure
 - [ ] SignalR collaboration, edit concurrency handling and reconnect recovery
-- [ ] Device time zone display; preserve recurrence time zones and all-day dates (calendar storage foundation in progress)
+- [ ] Device time zone display; preserve recurrence time zones and all-day dates (calendar storage foundation implemented)
 - [ ] Soft deletion, restore, permanent deletion and configurable retention
 - [ ] Import/export infrastructure; notification and future authorized AI action interfaces
 ### 4. Layout foundations
 - [ ] Module/widget registry, responsive grid, versioned layout preferences and theme tokens
 - [ ] Independent user arrangements, defaults, reset and migration paths
 ### 5. Everyday features
-- [ ] Calendar storage foundation: household-bound timed/all-day events, time-zone metadata, revision and soft deletion — current increment
-- [ ] Calendar API: household authorization, validation, list/create/edit/delete/restore and audit
+- [x] Calendar storage foundation: household-bound timed/all-day events, time-zone metadata, revision and soft deletion
+- [ ] Calendar API: household authorization, validation, list/create/edit/delete/restore — current increment
+- [ ] Calendar append-only mutation audit and retention
 - [ ] Calendar UI: monthly and agenda views, day/week views, device time zone, dashboard shortcut, accessible source colors
 - [ ] Recurrence, personal/shared visibility, ICS import/export and real-time synchronization
 - [ ] Grocery lists: multiple personal/shared lists, items, quantities, completion and restoration

@@ -5,11 +5,11 @@
 The initial calendar is household-shared, with a separate event ID for each
 record. Personal visibility, recurrence, source metadata, colors and external
 calendar subscriptions will be implemented explicitly in later increments.
-No API or UI is exposed by this foundation.
+The calendar API is implemented; the user interface will follow.
 
 - A timed event stores UTC start/end instants and its original IANA time-zone
-  identifier. Future API validation must reject unknown zones and normalize
-  incoming instants to UTC. Clients convert instants to the current device
+  identifier. The API rejects unknown zones and normalizes incoming instants
+  to UTC. Clients convert instants to the current device
   zone for display.
 - An all-day event stores date-only start and exclusive end values; a one-day
   event ends the following date. These dates never shift with device time zones.
@@ -19,15 +19,15 @@ No API or UI is exposed by this foundation.
 - Each event references its household and creator membership. Deletion
   records the responsible membership and UTC timestamp. Composite foreign
   keys reject cross-household creator/deleter references.
-- Revision is an EF concurrency token; the API must increment it on every
-  successful mutation and reject stale revisions. Timestamps and actor IDs
-  must be server controlled.
+- Revision is an EF concurrency token; the API increments it on every
+  successful mutation and rejects stale revisions. Timestamps and actor IDs
+  are server controlled.
 - Active timed and all-day lookups have separate filtered indexes.
 
-## Security boundary for the next increment
+## Security boundary
 
 Database foreign keys establish structural membership, not authorization.
-Every future list, read, mutation, restore and real-time subscription must
+Every list, read, mutation, restore and future real-time subscription must
 check the authenticated user's current active membership and the household's
 nondeleted status. Do not accept the active household preference, a caller-
 supplied actor ID or a historical membership as proof of authorization.
@@ -38,3 +38,53 @@ in calendar event records.
 
 The initial schema is additive; generate and review the EF migration before
 updating the development database.
+
+
+## HTTP API
+
+All routes are relative to `/api/households/{id}/calendar/events`. All active
+household roles (Owner, Administrator and Member) can create, edit, delete
+and restore shared events. A revoked member or user outside the household
+receives 404, including for a household that has been soft-deleted. A missing
+session receives 401. The service locks the matching membership and household
+within the event-operation transaction to coordinate with membership revocation
+and household deletion. These locks serialize operations in the same household
+for now; finer-grained coordination can be considered if needed.
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | / | List events overlapping the supplied interval |
+| GET | /{eventId} | Read an active event |
+| POST | / | Create; expectedRevision must be null or omitted |
+| PUT | /{eventId} | Replace event details; supply expectedRevision |
+| POST | /{eventId}/delete | Soft-delete; supply expectedRevision |
+| POST | /{eventId}/restore | Restore; supply expectedRevision |
+
+The list requires four query parameters: `startsAtUtc`, `endsAtUtc`
+(explicit ISO 8601 offsets or UTC), `startDate`, `endDateExclusive`
+(YYYY-MM-DD). Clients pass the visible date range and its corresponding
+device-local UTC boundaries. Both intervals are half-open: an event
+overlaps when its start is before the window end and its end is after
+the window start. Up to 93 calendar dates and 94 elapsed days may be requested,
+allowing for daylight-saving changes. Responses contain at most 500 events;
+larger results return 422 rather than silently dropping events. Query with
+`deleted=true` to list only recoverable events overlapping the interval.
+
+Create/edit accepts title (1–160 characters after trimming), optional
+description (4000) and location (300), isAllDay and exactly one event shape:
+- Timed: startsAtUtc, endsAtUtc, timeZoneId (known IANA time-zone identifier);
+  dates must be null or omitted. Offset timestamps are normalized to UTC
+  microseconds before checking duration.
+- All-day: startDate and endDateExclusive; instants and zone must be null or
+  omitted.
+
+The response exposes calendar details, original creator ID, server timestamps,
+revision and deletion time. Clients do not control household IDs or actor IDs
+in the body. Mutation requests require the existing antiforgery header.
+Stale revisions return 409; retry only after refreshing the event. All
+calendar endpoints use no-store response headers, a 32 KiB request limit
+and a fixed-window IP rate limit (120 requests/minute).
+
+Creation/deletion provenance, timestamps and revisions are stored. Full
+append-only event mutation auditing, recurrence, external source metadata,
+retention, pagination and SignalR subscriptions remain separate work.
